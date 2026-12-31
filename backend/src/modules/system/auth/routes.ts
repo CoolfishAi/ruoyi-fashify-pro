@@ -9,15 +9,14 @@ import { ok } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, okSchema } from '@/framework/response/schemas';
 import { authenticate, type JwtAccessPayload, type JwtRefreshPayload } from '@/framework/security/auth';
-import { redisKeys } from '@/framework/security/constants';
 import {
   checkLoginLock,
   clearLoginFailure,
   consumeRefreshToken,
   createMathCaptcha,
+  getOnlineSession,
   isTokenBlacklisted,
   loadUserAuthContext,
-  type OnlineSessionInfo,
   parseDurationToSeconds,
   recordLoginFailure,
   revokeAccessSession,
@@ -30,6 +29,7 @@ import { sseManager } from '@/framework/sse/sse-manager';
 import { buildTree } from '@/framework/utils/tree';
 import { infraConfig } from '@/modules/infra/config/schema';
 import { infraLoginLog } from '@/modules/infra/log/schema';
+import { menuNodeSchema } from '@/modules/system/menu/routes';
 import { sysMenu } from '@/modules/system/menu/schema';
 import { sysRoleMenu } from '@/modules/system/role/schema';
 import { sysTenant } from '@/modules/system/tenant/schema';
@@ -40,31 +40,6 @@ const loginResultSchema = z.object({
   accessToken: z.string(),
   refreshToken: z.string(),
   expiresTime: z.number(),
-});
-
-const menuNodeBaseSchema = z.object({
-  id: z.number(),
-  parentId: z.number(),
-  name: z.string(),
-  permission: z.string(),
-  type: z.number(),
-  sort: z.number(),
-  path: z.string(),
-  component: z.string(),
-  icon: z.string(),
-  visible: z.boolean(),
-  keepAlive: z.boolean(),
-  status: z.number(),
-});
-
-const menuTreeSchema = menuNodeBaseSchema.extend({
-  children: z
-    .array(
-      menuNodeBaseSchema.extend({
-        children: z.array(menuNodeBaseSchema).optional(),
-      })
-    )
-    .optional(),
 });
 
 async function isCaptchaEnabled(): Promise<boolean> {
@@ -101,10 +76,20 @@ async function recordLoginLog(input: {
   }
 }
 
+function resolveAuthRateLimitMax(): number {
+  const isProd = process.env.NODE_ENV === 'production';
+  const parsed = Number(process.env.AUTH_RATE_LIMIT_MAX);
+  if (Number.isInteger(parsed) && parsed >= 1) return parsed;
+  return isProd ? 30 : 2000;
+}
+
 export const authRoutes: FastifyPluginAsyncZod = async (app) => {
+  const authRateLimit = { rateLimit: { max: resolveAuthRateLimitMax(), timeWindow: '1 minute' } };
+
   app.get(
     '/captcha',
     {
+      config: authRateLimit,
       schema: {
         tags: ['认证'],
         response: {
@@ -131,6 +116,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post(
     '/login',
     {
+      config: authRateLimit,
       schema: {
         tags: ['认证'],
         body: z.object({
@@ -262,6 +248,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post(
     '/refresh-token',
     {
+      config: authRateLimit,
       schema: {
         tags: ['认证'],
         body: z.object({
@@ -299,7 +286,10 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
       const accessTtl = parseDurationToSeconds(accessExpiresIn, 7200);
       const refreshTtl = parseDurationToSeconds(refreshExpiresIn, 7 * 86400);
 
-      await revokeAccessSession(app.redis, stored.accessJti, accessTtl);
+      await revokeAccessSession(app.redis, stored.accessJti, accessTtl, {
+        tenantId: stored.tenantId,
+        userId: stored.userId,
+      });
 
       const newAccessJti = randomUUID();
       const newRefreshJti = randomUUID();
@@ -377,7 +367,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
               }),
               roles: z.array(z.string()),
               permissions: z.array(z.string()),
-              menus: z.array(menuTreeSchema),
+              menus: z.array(menuNodeSchema),
             })
           ),
         },
@@ -472,18 +462,14 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
         const payload = await request.jwtVerify<JwtAccessPayload>();
         if (payload.tokenType === 'access' && payload.jti) {
           logoutTarget = { tenantId: payload.tenantId, userId: payload.userId };
-          const rawSession = await app.redis.get(redisKeys.session(payload.jti));
-          if (rawSession) {
-            try {
-              const session = JSON.parse(rawSession) as OnlineSessionInfo;
-              if (session.refreshJti) {
-                await consumeRefreshToken(app.redis, session.refreshJti);
-              }
-            } catch {
-              // ignore malformed session payload
-            }
+          const session = await getOnlineSession(app.redis, payload.jti);
+          if (session?.refreshJti) {
+            await consumeRefreshToken(app.redis, session.refreshJti);
           }
-          await revokeAccessSession(app.redis, payload.jti, accessTtl);
+          await revokeAccessSession(app.redis, payload.jti, accessTtl, {
+            tenantId: payload.tenantId,
+            userId: payload.userId,
+          });
         }
       } catch {
         // allow logout even if access token already expired
@@ -497,7 +483,10 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
             const stored = await consumeRefreshToken(app.redis, decoded.jti);
             if (stored?.accessJti) {
               logoutTarget ??= { tenantId: stored.tenantId, userId: stored.userId };
-              await revokeAccessSession(app.redis, stored.accessJti, accessTtl);
+              await revokeAccessSession(app.redis, stored.accessJti, accessTtl, {
+                tenantId: stored.tenantId,
+                userId: stored.userId,
+              });
             }
           }
         } catch {

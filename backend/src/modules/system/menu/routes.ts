@@ -33,15 +33,15 @@ const menuNodeBaseSchema = z.object({
   status: z.number(),
 });
 
-const menuNodeSchema = menuNodeBaseSchema.extend({
-  children: z
-    .array(
-      menuNodeBaseSchema.extend({
-        children: z.array(menuNodeBaseSchema).optional(),
-      })
-    )
-    .optional(),
-});
+export type MenuTreeNode = z.infer<typeof menuNodeBaseSchema> & {
+  children?: MenuTreeNode[];
+};
+
+export const menuNodeSchema: z.ZodType<MenuTreeNode> = menuNodeBaseSchema
+  .extend({
+    children: z.lazy(() => menuNodeSchema.array()).optional(),
+  })
+  .describe('MenuTreeNode');
 
 async function wouldCreateMenuCycle(id: number, nextParentId: number): Promise<boolean> {
   if (nextParentId === 0) return false;

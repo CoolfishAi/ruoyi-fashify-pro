@@ -137,7 +137,7 @@ export const monitorRoutes: FastifyPluginAsyncZod = async (app) => {
       sevenDaysAgo.setUTCHours(0, 0, 0, 0);
 
       const userScopeSql = canViewUsers
-        ? buildDataScopeSql(await resolveDataScope(authUser), sysUser.deptId, sysUser.id)
+        ? buildDataScopeSql(await resolveDataScope(authUser, app.redis), sysUser.deptId, sysUser.id)
         : undefined;
 
       const opDayExpr = sql<string>`to_char(date_trunc('day', ${infraOperateLog.createTime} AT TIME ZONE 'UTC'), 'YYYY-MM-DD')`;
@@ -205,7 +205,7 @@ export const monitorRoutes: FastifyPluginAsyncZod = async (app) => {
               .select()
               .from(infraOperateLog)
               .where(tenantWhere(infraOperateLog))
-              .orderBy(desc(infraOperateLog.id))
+              .orderBy(desc(infraOperateLog.createTime), desc(infraOperateLog.id))
               .limit(8)
           : Promise.resolve([]),
         canViewLogs

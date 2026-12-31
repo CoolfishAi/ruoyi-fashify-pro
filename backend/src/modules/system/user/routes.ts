@@ -11,7 +11,7 @@ import {
   softDeleteValues,
   tenantWhere,
 } from '@/framework/database/tenant-repository';
-import { exportToExcelBuffer, parseExcelBuffer } from '@/framework/excel';
+import { exportToExcelBuffer, exportToExcelStream, parseExcelBuffer } from '@/framework/excel';
 import { ok, pageResult } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, idOkSchema, okSchema, pageSchema, toIso } from '@/framework/response/schemas';
@@ -20,6 +20,8 @@ import { PLATFORM_TENANT_ID, SUPER_ADMIN_ROLE_CODE } from '@/framework/security/
 import {
   assertDataScopeWithinCaller,
   buildDataScopeSql,
+  collectDeptSubtreeIds,
+  loadTenantDepts,
   resolveDataScope,
 } from '@/framework/security/data-scope';
 import {
@@ -63,31 +65,6 @@ const userDetailSchema = userItemSchema.extend({
   postIds: z.array(z.number()),
 });
 
-async function getDeptSubtreeIds(tenantId: number, deptId: number): Promise<number[]> {
-  const allDepts = await db
-    .select({ id: sysDept.id, parentId: sysDept.parentId })
-    .from(sysDept)
-    .where(and(eq(sysDept.tenantId, tenantId), eq(sysDept.deleted, false)));
-  const children = new Map<number, number[]>();
-  for (const d of allDepts) {
-    const arr = children.get(d.parentId) ?? [];
-    arr.push(d.id);
-    children.set(d.parentId, arr);
-  }
-  const visited = new Set<number>([deptId]);
-  const queue = [deptId];
-  while (queue.length) {
-    const cur = queue.shift()!;
-    for (const c of children.get(cur) ?? []) {
-      if (!visited.has(c)) {
-        visited.add(c);
-        queue.push(c);
-      }
-    }
-  }
-  return [...visited];
-}
-
 async function assertDeptInTenant(tenantId: number, deptId: number) {
   const [dept] = await db
     .select({ id: sysDept.id })
@@ -98,8 +75,13 @@ async function assertDeptInTenant(tenantId: number, deptId: number) {
   }
 }
 
-async function assertDeptInScope(authUser: AuthUserContext, deptId: number, allowedOwnDeptId?: number) {
-  const scope = await resolveDataScope(authUser);
+async function assertDeptInScope(
+  authUser: AuthUserContext,
+  deptId: number,
+  redis: Parameters<typeof resolveDataScope>[1],
+  allowedOwnDeptId?: number
+) {
+  const scope = await resolveDataScope(authUser, redis);
   if (scope.kind === 'all') return;
   if (allowedOwnDeptId !== undefined && deptId === allowedOwnDeptId && scope.includeSelfUserId === authUser.userId) {
     return;
@@ -325,9 +307,12 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       const tenantId = getCurrentTenantId();
       const { pageNo, pageSize, username, mobile, status, deptId } = request.query;
 
-      const scope = await resolveDataScope(request.authUser!);
+      const [scope, cachedDepts] = await Promise.all([
+        resolveDataScope(request.authUser!, app.redis),
+        loadTenantDepts(tenantId, app.redis),
+      ]);
       const scopeSql = buildDataScopeSql(scope, sysUser.deptId, sysUser.id);
-      const deptFilter = deptId ? inArray(sysUser.deptId, await getDeptSubtreeIds(tenantId, deptId)) : undefined;
+      const deptFilter = deptId ? inArray(sysUser.deptId, collectDeptSubtreeIds(cachedDepts, deptId)) : undefined;
 
       const whereClause = tenantWhere(
         sysUser,
@@ -358,11 +343,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         .limit(pageSize)
         .offset((pageNo - 1) * pageSize);
 
-      const depts = await db
-        .select({ id: sysDept.id, name: sysDept.name })
-        .from(sysDept)
-        .where(and(eq(sysDept.tenantId, tenantId), eq(sysDept.deleted, false)));
-      const deptMap = new Map(depts.map((d) => [d.id, d.name]));
+      const deptMap = new Map(cachedDepts.map((d) => [d.id, d.name]));
 
       return pageResult(
         rows.map((r) => ({
@@ -641,7 +622,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
 
       const authUser = request.authUser!;
       await assertDeptInTenant(tenantId, body.deptId);
-      await assertDeptInScope(authUser, body.deptId);
+      await assertDeptInScope(authUser, body.deptId, app.redis);
       await assertRolesInTenant(tenantId, roleIds, authUser);
       await assertPostsInTenant(tenantId, postIds);
 
@@ -724,7 +705,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       }
 
       await assertDeptInTenant(tenantId, body.deptId);
-      await assertDeptInScope(authUser, body.deptId, existing.id === authUser.userId ? existing.deptId : undefined);
+      await assertDeptInScope(authUser, body.deptId, app.redis, existing.id === authUser.userId ? existing.deptId : undefined);
       if (roleIds !== undefined) {
         if (!authUser.isPlatformAdmin && id === authUser.userId) {
           throw new BizError(403, '不能修改自身角色权限', 403);
@@ -959,9 +940,12 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
     async (request, reply) => {
       const tenantId = getCurrentTenantId();
       const { username, status, deptId } = request.query;
-      const scope = await resolveDataScope(request.authUser!);
+      const [scope, cachedDepts] = await Promise.all([
+        resolveDataScope(request.authUser!, app.redis),
+        loadTenantDepts(tenantId, app.redis),
+      ]);
       const scopeSql = buildDataScopeSql(scope, sysUser.deptId, sysUser.id);
-      const deptFilter = deptId ? inArray(sysUser.deptId, await getDeptSubtreeIds(tenantId, deptId)) : undefined;
+      const deptFilter = deptId ? inArray(sysUser.deptId, collectDeptSubtreeIds(cachedDepts, deptId)) : undefined;
 
       const rows = await db
         .select({
@@ -986,7 +970,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         .orderBy(desc(sysUser.id))
         .limit(5000);
 
-      const buffer = await exportToExcelBuffer(
+      const stream = exportToExcelStream(
         '用户列表',
         [
           { header: '用户ID', key: 'id', width: 12 },
@@ -1011,7 +995,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       reply
         .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         .header('Content-Disposition', 'attachment; filename="users.xlsx"');
-      return reply.send(buffer);
+      return reply.send(stream);
     }
   );
 
@@ -1076,7 +1060,6 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         .select({ total: count() })
         .from(sysUser)
         .where(tenantWhere(sysUser));
-      let runningCount = initialCount;
 
       const scope = await resolveDataScope(request.authUser!);
       if (scope.kind === 'filtered' && scope.deptIds.length === 0) {
@@ -1097,14 +1080,21 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       }
       const deptId = defaultDept.id;
 
+      interface ImportCandidate {
+        line: number;
+        username: string;
+        nickname: string;
+        password: string;
+        mobile: string;
+        email: string;
+      }
+
+      const preValidated: ImportCandidate[] = [];
+      const seenInFile = new Set<string>();
+
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
         const line = i + 2;
-        if (tenant && runningCount >= tenant.accountCount) {
-          skipped++;
-          errors.push(`第 ${line} 行: 已达到租户账号额度上限 (${tenant.accountCount})`);
-          continue;
-        }
         if (!row.username || !row.nickname || !row.password || row.password.length < 6) {
           skipped++;
           errors.push(`第 ${line} 行: 用户名、昵称或密码(至少6位)无效`);
@@ -1121,29 +1111,120 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
           errors.push(`第 ${line} 行: 字段长度超出数据库限制`);
           continue;
         }
-        const [exists] = await db
-          .select({ id: sysUser.id })
-          .from(sysUser)
-          .where(and(eq(sysUser.tenantId, tenantId), eq(sysUser.username, row.username)));
-        if (exists) {
+        if (seenInFile.has(row.username)) {
           skipped++;
-          errors.push(`第 ${line} 行: 用户名 ${row.username} 已存在`);
+          errors.push(`第 ${line} 行: 用户名 ${row.username} 在导入文件中重复`);
           continue;
         }
-        const passwordHash = await bcrypt.hash(row.password, 10);
-        await db.insert(sysUser).values({
+        seenInFile.add(row.username);
+        preValidated.push({
+          line,
           username: row.username,
           nickname: row.nickname,
-          password: passwordHash,
+          password: row.password,
           mobile: row.mobile ?? '',
           email: row.email ?? '',
-          deptId,
-          status: 0,
-          tenantId,
-          ...auditCreateFields(),
         });
-        created++;
-        runningCount++;
+      }
+
+      const existingRows =
+        preValidated.length > 0
+          ? await db
+              .select({ username: sysUser.username })
+              .from(sysUser)
+              .where(
+                and(
+                  eq(sysUser.tenantId, tenantId),
+                  inArray(
+                    sysUser.username,
+                    preValidated.map((c) => c.username)
+                  )
+                )
+              )
+          : [];
+      const existingUsernames = new Set(existingRows.map((r) => r.username));
+
+      const quotaHeadroom = tenant ? Math.max(0, tenant.accountCount - initialCount) : preValidated.length;
+      const toHash: ImportCandidate[] = [];
+      for (const candidate of preValidated) {
+        if (existingUsernames.has(candidate.username)) {
+          skipped++;
+          errors.push(`第 ${candidate.line} 行: 用户名 ${candidate.username} 已存在`);
+          continue;
+        }
+        if (tenant && toHash.length >= quotaHeadroom) {
+          skipped++;
+          errors.push(`第 ${candidate.line} 行: 已达到租户账号额度上限 (${tenant.accountCount})`);
+          continue;
+        }
+        toHash.push(candidate);
+      }
+
+      const hashedCandidates: Array<ImportCandidate & { passwordHash: string }> = [];
+      for (const candidate of toHash) {
+        const passwordHash = await bcrypt.hash(candidate.password, 10);
+        hashedCandidates.push({ ...candidate, passwordHash });
+      }
+
+      if (hashedCandidates.length > 0) {
+        const auditFields = auditCreateFields();
+        await db.transaction(async (tx) => {
+          const [lockedTenant] = await tx
+            .select({ accountCount: sysTenant.accountCount })
+            .from(sysTenant)
+            .where(and(eq(sysTenant.id, tenantId), eq(sysTenant.deleted, false)))
+            .for('update');
+          const [{ total: currentUsers }] = await tx
+            .select({ total: count() })
+            .from(sysUser)
+            .where(tenantWhere(sysUser));
+          const concurrentExistingRows = await tx
+            .select({ username: sysUser.username })
+            .from(sysUser)
+            .where(
+              and(
+                eq(sysUser.tenantId, tenantId),
+                inArray(
+                  sysUser.username,
+                  hashedCandidates.map((c) => c.username)
+                )
+              )
+            );
+          const concurrentExisting = new Set(concurrentExistingRows.map((r) => r.username));
+
+          let runningCount = currentUsers;
+          const toInsert: Array<typeof sysUser.$inferInsert> = [];
+          for (const candidate of hashedCandidates) {
+            if (concurrentExisting.has(candidate.username)) {
+              skipped++;
+              errors.push(`第 ${candidate.line} 行: 用户名 ${candidate.username} 已存在`);
+              continue;
+            }
+            if (lockedTenant && runningCount >= lockedTenant.accountCount) {
+              skipped++;
+              errors.push(`第 ${candidate.line} 行: 已达到租户账号额度上限 (${lockedTenant.accountCount})`);
+              continue;
+            }
+            toInsert.push({
+              username: candidate.username,
+              nickname: candidate.nickname,
+              password: candidate.passwordHash,
+              mobile: candidate.mobile,
+              email: candidate.email,
+              deptId,
+              status: 0,
+              tenantId,
+              ...auditFields,
+            });
+            runningCount++;
+          }
+
+          const INSERT_BATCH_SIZE = 500;
+          for (let i = 0; i < toInsert.length; i += INSERT_BATCH_SIZE) {
+            await tx.insert(sysUser).values(toInsert.slice(i, i + INSERT_BATCH_SIZE));
+          }
+          created = toInsert.length;
+        });
       }
 
       return ok({ created, skipped, errors });

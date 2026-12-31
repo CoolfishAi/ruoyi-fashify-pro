@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import jwt from '@fastify/jwt';
@@ -15,12 +16,13 @@ import {
 } from 'fastify-type-provider-zod';
 import Redis from 'ioredis';
 import { registerOperateLogHook } from '@/framework/audit/operate-log-hook';
-import { requestContext } from '@/framework/context/request-context';
+import { requestContext, resolveRequestLocale } from '@/framework/context/request-context';
 import { pool } from '@/framework/database';
 import { APP_MODULES } from '@/framework/module-loader';
 import { globalErrorHandler } from '@/framework/response/error-handler';
 import { sseManager } from '@/framework/sse/sse-manager';
 import { jobScheduler } from '@/modules/infra/job/scheduler';
+import { resolveTenantIdByDomain } from '@/modules/system/tenant/routes';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -36,6 +38,75 @@ declare module '@fastify/jwt' {
 
 const DEV_FALLBACK_ACCESS = 'ruoyi_fastify_access_secret_dev_change_me_2026';
 const DEV_FALLBACK_REFRESH = 'ruoyi_fastify_refresh_secret_dev_change_me_2026';
+const RECURSIVE_TREE_SCHEMA_NAMES = new Set(['DeptTreeNode', 'MenuTreeNode']);
+
+function timingSafeBearerMatch(header: string | undefined, token: string): boolean {
+  if (!header) return false;
+  const expected = Buffer.from(`Bearer ${token}`, 'utf8');
+  const actual = Buffer.from(header, 'utf8');
+  if (actual.length !== expected.length) return false;
+  return timingSafeEqual(actual, expected);
+}
+
+function liftRecursiveTreeSchemas<T extends Record<string, unknown>>(openapiObject: T): T {
+  const components =
+    openapiObject.components && typeof openapiObject.components === 'object'
+      ? (openapiObject.components as Record<string, unknown>)
+      : {};
+  const schemas: Record<string, unknown> =
+    components.schemas && typeof components.schemas === 'object'
+      ? { ...(components.schemas as Record<string, unknown>) }
+      : {};
+
+  const rewrite = (node: unknown): unknown => {
+    if (Array.isArray(node)) {
+      return node.map(rewrite);
+    }
+    if (!node || typeof node !== 'object') {
+      return node;
+    }
+    const obj = node as Record<string, unknown>;
+    const desc = obj.description;
+    if (
+      typeof desc === 'string' &&
+      RECURSIVE_TREE_SCHEMA_NAMES.has(desc) &&
+      obj.type === 'object' &&
+      obj.properties &&
+      typeof obj.properties === 'object'
+    ) {
+      if (!schemas[desc]) {
+        const props = { ...(obj.properties as Record<string, unknown>) };
+        props.children = {
+          type: 'array',
+          items: { $ref: `#/components/schemas/${desc}` },
+        };
+        schemas[desc] = {
+          type: 'object',
+          properties: props,
+          required: obj.required,
+          additionalProperties: obj.additionalProperties ?? false,
+        };
+      }
+      return { $ref: `#/components/schemas/${desc}` };
+    }
+
+    const next: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      next[k] = rewrite(v);
+    }
+    return next;
+  };
+
+  const rewritten = rewrite({ ...openapiObject, components: undefined });
+  return {
+    ...openapiObject,
+    ...(rewritten && typeof rewritten === 'object' ? rewritten : {}),
+    components: {
+      ...components,
+      schemas,
+    },
+  };
+}
 
 function resolveJwtSecrets() {
   const isProd = process.env.NODE_ENV === 'production';
@@ -45,6 +116,18 @@ function resolveJwtSecrets() {
     throw new Error('Production requires distinct JWT_ACCESS_SECRET and JWT_REFRESH_SECRET (>= 16 chars)');
   }
   return { accessSecret, refreshSecret };
+}
+
+const DEFAULT_UPLOAD_MAX_SIZE_MB = 20;
+
+function resolveUploadMaxBytes(raw: string | undefined): number {
+  const trimmed = raw?.trim();
+  if (!trimmed) return DEFAULT_UPLOAD_MAX_SIZE_MB * 1024 * 1024;
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+    return DEFAULT_UPLOAD_MAX_SIZE_MB * 1024 * 1024;
+  }
+  return parsed * 1024 * 1024;
 }
 
 export function resolveTrustProxy(
@@ -104,7 +187,7 @@ export async function buildApp() {
     credentials: true,
   });
   await app.register(multipart, {
-    limits: { fileSize: 20 * 1024 * 1024, files: 5 },
+    limits: { fileSize: resolveUploadMaxBytes(process.env.UPLOAD_MAX_SIZE_MB), files: 5 },
   });
   const isProd = process.env.NODE_ENV === 'production';
   const parsedRateLimit = Number(process.env.RATE_LIMIT_MAX);
@@ -126,7 +209,7 @@ export async function buildApp() {
   if (metricsToken) {
     app.addHook('onRequest', async (request, reply) => {
       const pathname = request.url.split('?')[0];
-      if (pathname === '/metrics' && request.headers.authorization !== `Bearer ${metricsToken}`) {
+      if (pathname === '/metrics' && !timingSafeBearerMatch(request.headers.authorization, metricsToken)) {
         return reply.status(401).send({ code: 401, data: null, msg: 'Unauthorized metrics access' });
       }
     });
@@ -146,23 +229,36 @@ export async function buildApp() {
         },
       },
       transform: jsonSchemaTransform,
+      transformObject: (documentObject) => {
+        if ('openapiObject' in documentObject) {
+          return liftRecursiveTreeSchemas(documentObject.openapiObject);
+        }
+        return documentObject.swaggerObject;
+      },
     });
     await app.register(swaggerUi, { routePrefix: '/docs' });
   }
 
   app.addHook('onRequest', (request, _reply, done) => {
-    const headerTenant = Number(request.headers['tenant-id'] ?? 1);
-    const validTenantId =
-      Number.isInteger(headerTenant) && headerTenant >= 1 && headerTenant <= 2_147_483_647
-        ? headerTenant
-        : 1;
-    requestContext.run(
-      {
-        requestId: request.id,
-        tenantId: validTenantId,
-      },
-      done
-    );
+    const locale = resolveRequestLocale(request.headers['accept-language']);
+    const rawHeader = request.headers['tenant-id'];
+    if (rawHeader !== undefined) {
+      const headerTenant = Number(rawHeader);
+      const validTenantId =
+        Number.isInteger(headerTenant) && headerTenant >= 1 && headerTenant <= 2_147_483_647
+          ? headerTenant
+          : 1;
+      requestContext.run({ requestId: request.id, tenantId: validTenantId, locale }, done);
+      return;
+    }
+
+    resolveTenantIdByDomain(redis, request.hostname)
+      .then((resolvedId) => {
+        requestContext.run({ requestId: request.id, tenantId: resolvedId ?? 1, locale }, done);
+      })
+      .catch(() => {
+        requestContext.run({ requestId: request.id, tenantId: 1, locale }, done);
+      });
   });
 
   registerOperateLogHook(app);

@@ -176,27 +176,41 @@ export const noticeRoutes: FastifyPluginAsyncZod = async (app) => {
         .where(tenantWhere(sysUser, eq(sysUser.status, 0)));
 
       let pushedCount = 0;
-      for (const u of activeUsers) {
-        const [msg] = await db
+      const auditFields = auditCreateFields();
+      const PUSH_BATCH_SIZE = 500;
+
+      for (let i = 0; i < activeUsers.length; i += PUSH_BATCH_SIZE) {
+        const batch = activeUsers.slice(i, i + PUSH_BATCH_SIZE);
+        const inserted = await db
           .insert(sysNotifyMessage)
-          .values({
-            userId: u.id,
-            title: notice.title,
-            content: notice.content,
-            readStatus: false,
-            tenantId,
-            ...auditCreateFields(),
-          })
+          .values(
+            batch.map((u) => ({
+              userId: u.id,
+              title: notice.title,
+              content: notice.content,
+              readStatus: false,
+              tenantId,
+              ...auditFields,
+            }))
+          )
           .returning();
 
-        await sseManager.publish(app.redis, tenantId, u.id, 'notify', {
-          id: msg.id,
-          title: msg.title,
-          content: msg.content,
-          readStatus: false,
-          createTime: toIso(msg.createTime),
-        });
-        pushedCount++;
+        await sseManager.publishBatch(
+          app.redis,
+          inserted.map((msg) => ({
+            tenantId,
+            userId: msg.userId,
+            event: 'notify',
+            data: {
+              id: msg.id,
+              title: msg.title,
+              content: msg.content,
+              readStatus: false,
+              createTime: toIso(msg.createTime),
+            },
+          }))
+        );
+        pushedCount += inserted.length;
       }
 
       return ok({ pushedCount });

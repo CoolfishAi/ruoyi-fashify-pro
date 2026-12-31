@@ -1,13 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { Cron } from 'croner';
-import { and, eq, lt } from 'drizzle-orm';
+import { and, eq, inArray, lt } from 'drizzle-orm';
 import type Redis from 'ioredis';
 import { db } from '@/framework/database';
 import { redisKeys } from '@/framework/security/constants';
-import { infraOperateLog } from '@/modules/infra/log/schema';
+import { infraLoginLog, infraOperateLog } from '@/modules/infra/log/schema';
 import { infraJob, infraJobLog } from './schema';
 
-export type JobHandlerFn = (param: string, redis: Redis) => Promise<string>;
+export type JobHandlerFn = (param: string, redis: Redis, signal?: AbortSignal) => Promise<string>;
+
+const CLEANUP_BATCH_SIZE = 1000;
+const DEFAULT_LOCK_TTL_MS = 60_000;
+const DEFAULT_JOB_TIMEOUT_MS = 300_000;
+
+function resolveJobTimeoutMs(raw: string | undefined): number {
+  const trimmed = raw?.trim();
+  if (!trimmed) return DEFAULT_JOB_TIMEOUT_MS;
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1_000) return DEFAULT_JOB_TIMEOUT_MS;
+  return parsed;
+}
 
 const RELEASE_LOCK_LUA = `
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -17,10 +29,65 @@ else
 end
 `;
 
+const RENEW_LOCK_LUA = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("pexpire", KEYS[1], ARGV[2])
+else
+  return 0
+end
+`;
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Job aborted'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('Job aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function deleteBatches(
+  fetchBatchIds: () => Promise<Array<{ id: number }>>,
+  deleteBatchIds: (ids: number[]) => Promise<number>
+): Promise<number> {
+  let totalRemoved = 0;
+  for (;;) {
+    const rows = await fetchBatchIds();
+    if (rows.length === 0) break;
+    const ids = rows.map((row) => row.id);
+    totalRemoved += await deleteBatchIds(ids);
+    if (rows.length < CLEANUP_BATCH_SIZE) break;
+  }
+  return totalRemoved;
+}
+
 const JOB_HANDLERS: Record<string, { label: string; fn: JobHandlerFn }> = {
   demoHeartbeat: {
     label: '心跳演示任务',
-    fn: async (param) => `Heartbeat OK at ${new Date().toISOString()} (param=${param || '{}'})`,
+    fn: async (param, _redis, signal) => {
+      let delayMs = 0;
+      try {
+        const parsed = JSON.parse(param || '{}') as { delayMs?: number };
+        if (typeof parsed.delayMs === 'number' && parsed.delayMs > 0) {
+          delayMs = Math.min(Math.floor(parsed.delayMs), 5_000);
+        }
+      } catch {
+        // ignore invalid param
+      }
+      if (delayMs > 0) {
+        await sleepWithSignal(delayMs, signal);
+      }
+      return `Heartbeat OK at ${new Date().toISOString()} (param=${param || '{}'})`;
+    },
   },
   cleanExpiredLogs: {
     label: '清理过期操作日志',
@@ -33,11 +100,43 @@ const JOB_HANDLERS: Record<string, { label: string; fn: JobHandlerFn }> = {
         // use default
       }
       const cutoff = new Date(Date.now() - retentionDays * 86400 * 1000);
-      const removed = await db
-        .delete(infraOperateLog)
-        .where(lt(infraOperateLog.createTime, cutoff))
-        .returning({ id: infraOperateLog.id });
-      return `Cleaned ${removed.length} operate logs older than ${retentionDays} days`;
+      const opRemoved = await deleteBatches(
+        () =>
+          db
+            .select({ id: infraOperateLog.id })
+            .from(infraOperateLog)
+            .where(lt(infraOperateLog.createTime, cutoff))
+            .limit(CLEANUP_BATCH_SIZE),
+        async (ids) => {
+          const res = await db.delete(infraOperateLog).where(inArray(infraOperateLog.id, ids));
+          return res.rowCount ?? ids.length;
+        }
+      );
+      const loginRemoved = await deleteBatches(
+        () =>
+          db
+            .select({ id: infraLoginLog.id })
+            .from(infraLoginLog)
+            .where(lt(infraLoginLog.createTime, cutoff))
+            .limit(CLEANUP_BATCH_SIZE),
+        async (ids) => {
+          const res = await db.delete(infraLoginLog).where(inArray(infraLoginLog.id, ids));
+          return res.rowCount ?? ids.length;
+        }
+      );
+      const jobRemoved = await deleteBatches(
+        () =>
+          db
+            .select({ id: infraJobLog.id })
+            .from(infraJobLog)
+            .where(lt(infraJobLog.createTime, cutoff))
+            .limit(CLEANUP_BATCH_SIZE),
+        async (ids) => {
+          const res = await db.delete(infraJobLog).where(inArray(infraJobLog.id, ids));
+          return res.rowCount ?? ids.length;
+        }
+      );
+      return `Cleaned ${opRemoved} operate logs, ${loginRemoved} login logs, ${jobRemoved} job logs older than ${retentionDays} days`;
     },
   },
   pingRedis: {
@@ -163,13 +262,25 @@ class JobScheduler {
     }
   }
 
-  async executeOnce(jobId: number, redis: Redis): Promise<{ status: number; duration: number; result: string }> {
+  async executeOnce(
+    jobId: number,
+    redis: Redis,
+    options?: { lockTtlMs?: number; timeoutMs?: number }
+  ): Promise<{ status: number; duration: number; result: string }> {
     const lockKey = redisKeys.jobLock(jobId);
     const lockToken = randomUUID();
-    const acquired = await redis.set(lockKey, lockToken, 'PX', 55_000, 'NX');
+    const lockTtlMs = Math.max(options?.lockTtlMs ?? DEFAULT_LOCK_TTL_MS, 100);
+    const timeoutMs = Math.max(options?.timeoutMs ?? resolveJobTimeoutMs(process.env.JOB_EXECUTION_TIMEOUT_MS), 50);
+    const acquired = await redis.set(lockKey, lockToken, 'PX', lockTtlMs, 'NX');
     if (!acquired) {
       return { status: 1, duration: 0, result: 'Job is already running on another worker' };
     }
+
+    const renewIntervalMs = Math.max(30, Math.floor(lockTtlMs / 3));
+    const watchdog = setInterval(() => {
+      redis.eval(RENEW_LOCK_LUA, 1, lockKey, lockToken, String(lockTtlMs)).catch(() => {});
+    }, renewIntervalMs);
+    watchdog.unref?.();
 
     try {
       const [job] = await db
@@ -185,14 +296,26 @@ class JobScheduler {
       let status = 0;
       let result = '';
 
+      const controller = new AbortController();
+      let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+
       try {
         if (!handler) {
           throw new Error(`Unknown handler: ${job.handlerName}`);
         }
-        result = await handler.fn(job.handlerParam, redis);
+        const timeoutPromise = new Promise<never>((_resolve, reject) => {
+          timeoutTimer = setTimeout(() => {
+            controller.abort();
+            reject(new Error(`Job timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+          timeoutTimer.unref?.();
+        });
+        result = await Promise.race([handler.fn(job.handlerParam, redis, controller.signal), timeoutPromise]);
       } catch (err) {
         status = 1;
         result = err instanceof Error ? err.message : String(err);
+      } finally {
+        if (timeoutTimer) clearTimeout(timeoutTimer);
       }
 
       const endTime = new Date();
@@ -213,6 +336,7 @@ class JobScheduler {
 
       return { status, duration, result };
     } finally {
+      clearInterval(watchdog);
       await redis.eval(RELEASE_LOCK_LUA, 1, lockKey, lockToken).catch(() => {});
     }
   }

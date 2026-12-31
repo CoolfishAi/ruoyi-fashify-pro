@@ -1,22 +1,64 @@
-import { and, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, eq, inArray, or, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
+import type Redis from 'ioredis';
 import { db } from '@/framework/database';
 import { BizError } from '@/framework/response/error-handler';
 import { sysDept } from '@/modules/system/dept/schema';
-import { DATA_SCOPE } from './constants';
+import { DATA_SCOPE, redisKeys } from './constants';
 import type { AuthUserContext } from './session';
+
+const DEPT_CACHE_TTL_SECONDS = 300;
+
+export interface TenantDeptSummary {
+  id: number;
+  parentId: number;
+  name: string;
+  status: number;
+}
 
 export type ResolvedDataScope =
   | { kind: 'all' }
   | { kind: 'filtered'; deptIds: number[]; includeSelfUserId: number | null };
 
-async function collectDeptAndDescendants(tenantId: number, rootDeptId: number): Promise<number[]> {
-  if (rootDeptId <= 0) return [];
-  const depts = await db
-    .select({ id: sysDept.id, parentId: sysDept.parentId })
-    .from(sysDept)
-    .where(and(eq(sysDept.tenantId, tenantId), eq(sysDept.deleted, false)));
+export async function loadTenantDepts(tenantId: number, redis?: Redis): Promise<TenantDeptSummary[]> {
+  const cacheKey = redisKeys.deptTree(tenantId);
+  if (redis) {
+    const cached = await redis.get(cacheKey);
+    if (cached) {
+      try {
+        return JSON.parse(cached) as TenantDeptSummary[];
+      } catch {
+        await redis.del(cacheKey);
+      }
+    }
+  }
 
+  const depts = await db
+    .select({
+      id: sysDept.id,
+      parentId: sysDept.parentId,
+      name: sysDept.name,
+      status: sysDept.status,
+    })
+    .from(sysDept)
+    .where(and(eq(sysDept.tenantId, tenantId), eq(sysDept.deleted, false)))
+    .orderBy(asc(sysDept.sort), asc(sysDept.id));
+
+  if (redis) {
+    await redis.set(cacheKey, JSON.stringify(depts), 'EX', DEPT_CACHE_TTL_SECONDS);
+  }
+  return depts;
+}
+
+export async function invalidateTenantDeptCache(redis: Redis, tenantId: number) {
+  await redis.del(redisKeys.deptTree(tenantId));
+}
+
+export function collectDeptSubtreeIds(
+  depts: ReadonlyArray<{ id: number; parentId: number }>,
+  rootDeptId: number
+): number[] {
+  if (rootDeptId <= 0) return [];
   const childrenMap = new Map<number, number[]>();
   for (const d of depts) {
     const list = childrenMap.get(d.parentId) ?? [];
@@ -38,7 +80,10 @@ async function collectDeptAndDescendants(tenantId: number, rootDeptId: number): 
   return [...visited];
 }
 
-export async function resolveDataScope(authUser: AuthUserContext): Promise<ResolvedDataScope> {
+export async function resolveDataScope(
+  authUser: AuthUserContext,
+  redis?: Redis
+): Promise<ResolvedDataScope> {
   if (authUser.isPlatformAdmin || authUser.roleScopes.length === 0) {
     return authUser.isPlatformAdmin
       ? { kind: 'all' }
@@ -47,6 +92,7 @@ export async function resolveDataScope(authUser: AuthUserContext): Promise<Resol
 
   const deptSet = new Set<number>();
   let includeSelfUserId: number | null = null;
+  let cachedSubtree: number[] | null = null;
 
   for (const role of authUser.roleScopes) {
     if (role.dataScope === DATA_SCOPE.ALL) {
@@ -57,8 +103,11 @@ export async function resolveDataScope(authUser: AuthUserContext): Promise<Resol
     } else if (role.dataScope === DATA_SCOPE.DEPT) {
       if (authUser.deptId > 0) deptSet.add(authUser.deptId);
     } else if (role.dataScope === DATA_SCOPE.DEPT_AND_CHILD) {
-      const subtree = await collectDeptAndDescendants(authUser.tenantId, authUser.deptId);
-      for (const id of subtree) deptSet.add(id);
+      if (!cachedSubtree) {
+        const depts = await loadTenantDepts(authUser.tenantId, redis);
+        cachedSubtree = collectDeptSubtreeIds(depts, authUser.deptId);
+      }
+      for (const id of cachedSubtree) deptSet.add(id);
     } else if (role.dataScope === DATA_SCOPE.SELF) {
       includeSelfUserId = authUser.userId;
     }
@@ -69,13 +118,6 @@ export async function resolveDataScope(authUser: AuthUserContext): Promise<Resol
     deptIds: [...deptSet],
     includeSelfUserId,
   };
-}
-
-export function assertDeptInDataScope(scope: ResolvedDataScope, deptId: number): void {
-  if (scope.kind === 'all') return;
-  if (!scope.deptIds.includes(deptId)) {
-    throw new BizError(403, '无权限操作该部门的数据', 403);
-  }
 }
 
 export async function assertDataScopeWithinCaller(
@@ -109,7 +151,8 @@ export async function assertDataScopeWithinCaller(
     if (authUser.deptId <= 0) {
       throw new BizError(403, '不能分配超出自身数据权限范围的数据权限', 403);
     }
-    const subtree = await collectDeptAndDescendants(authUser.tenantId, authUser.deptId);
+    const depts = await loadTenantDepts(authUser.tenantId);
+    const subtree = collectDeptSubtreeIds(depts, authUser.deptId);
     if (subtree.some((id) => !allowedSet.has(id))) {
       throw new BizError(403, '不能分配超出自身数据权限范围的数据权限', 403);
     }

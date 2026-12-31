@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { inflateRawSync } from 'node:zlib';
 import { eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
@@ -7,13 +8,19 @@ import { db } from '@/framework/database';
 import { exportToExcelBuffer, parseExcelBuffer } from '@/framework/excel';
 import { DATA_SCOPE, redisKeys } from '@/framework/security/constants';
 import { getStorageDriver } from '@/framework/storage';
+import { infraCodegenColumn, infraCodegenTable } from '@/modules/infra/codegen/schema';
 import { infraConfig } from '@/modules/infra/config/schema';
 import { infraFile } from '@/modules/infra/file/schema';
-import { infraOperateLog } from '@/modules/infra/log/schema';
+import { jobScheduler } from '@/modules/infra/job/scheduler';
+import { infraJob, infraJobLog } from '@/modules/infra/job/schema';
+import { infraLoginLog, infraOperateLog } from '@/modules/infra/log/schema';
 import { sysDept } from '@/modules/system/dept/schema';
 import { sysDictData, sysDictType } from '@/modules/system/dict/schema';
+import { sysMenu } from '@/modules/system/menu/schema';
+import { sysNotice } from '@/modules/system/notice/schema';
+import { sysNotifyMessage } from '@/modules/system/notify/schema';
 import { sysRole, sysRoleMenu } from '@/modules/system/role/schema';
-import { sysTenantPackage } from '@/modules/system/tenant/schema';
+import { sysTenant, sysTenantPackage } from '@/modules/system/tenant/schema';
 import { sysUser, sysUserRole } from '@/modules/system/user/schema';
 
 describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout & Job Locks', () => {
@@ -605,7 +612,9 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
     const postVue = postFiles.find((f) => f.filename.endsWith('/index.vue'))!.content;
     expect(postRoutes).not.toContain('requirePlatformAdmin');
     expect(postRoutes).not.toContain('toIso');
-    expect(postVue).toContain('http.get<PageData<Record<string, unknown>>>');
+    expect(postVue).toContain('unwrapApi');
+    expect(postVue).toContain('getAdminApiBizSysPostPage');
+    expect(postVue).not.toContain('@/utils/request');
     expect(postVue).not.toContain('apiRequest');
 
     const cfgPreview = await app.inject({
@@ -1142,5 +1151,748 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
       },
     });
     expect(pastPlatformExpire.json().code).toBe(400);
+  });
+
+  it('preserves 5-level dept/menu trees, exposes recursive OpenAPI refs, indexes sessions in Redis, batches notice push & user import, and batch-cleans all log tables', async () => {
+    // 1. Recursive 5-level dept tree (no 3-level truncation)
+    const createdDeptIds: number[] = [];
+    const createdMenuIds: number[] = [];
+    let pushedNoticeId = 0;
+    let tempTenantId = 0;
+    let cleanupJobId = 0;
+    let oldOpLogId = 0;
+    let oldLoginLogId = 0;
+    let oldJobLogId = 0;
+
+    try {
+      let parentDeptId = 1;
+      for (let level = 2; level <= 5; level++) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/admin-api/system/dept/create',
+          headers: { Authorization: `Bearer ${adminToken}` },
+          payload: { parentId: parentDeptId, name: `DeepDept_L${level}_${suffix}`, sort: level, status: 0 },
+        });
+        expect(res.statusCode).toBe(200);
+        const id = res.json().data.id as number;
+        createdDeptIds.push(id);
+        parentDeptId = id;
+      }
+
+      const deptListRes = await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/dept/list',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(deptListRes.statusCode).toBe(200);
+      interface TreeLike {
+        id: number;
+        children?: TreeLike[];
+      }
+      const findNode = (nodes: TreeLike[], targetId: number): TreeLike | undefined => {
+        for (const node of nodes) {
+          if (node.id === targetId) return node;
+          if (node.children) {
+            const hit = findNode(node.children, targetId);
+            if (hit) return hit;
+          }
+        }
+        return undefined;
+      };
+      const deepDeptLeafId = createdDeptIds[createdDeptIds.length - 1];
+      expect(findNode(deptListRes.json().data as TreeLike[], deepDeptLeafId)).toBeDefined();
+
+      const deptSimpleRes = await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/dept/simple-list',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(findNode(deptSimpleRes.json().data as TreeLike[], deepDeptLeafId)).toBeDefined();
+
+      // 2. Recursive 5-level menu tree & OpenAPI $ref components
+      let parentMenuId = 0;
+      for (let level = 1; level <= 5; level++) {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/admin-api/system/menu/create',
+          headers: { Authorization: `Bearer ${adminToken}` },
+          payload: {
+            parentId: parentMenuId,
+            name: `DeepMenu_L${level}_${suffix}`,
+            permission: '',
+            type: level === 5 ? 2 : 1,
+            sort: level,
+            path: `/deep-${suffix}-l${level}`,
+            component: level === 5 ? 'dashboard/index' : '',
+            icon: 'Menu',
+            visible: true,
+            keepAlive: true,
+            status: 0,
+          },
+        });
+        expect(res.statusCode).toBe(200);
+        const id = res.json().data.id as number;
+        createdMenuIds.push(id);
+        parentMenuId = id;
+      }
+
+      const deepMenuLeafId = createdMenuIds[createdMenuIds.length - 1];
+      const menuListRes = await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/menu/list',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(findNode(menuListRes.json().data as TreeLike[], deepMenuLeafId)).toBeDefined();
+
+      const permInfoRes = await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/auth/get-permission-info',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(findNode(permInfoRes.json().data.menus as TreeLike[], deepMenuLeafId)).toBeDefined();
+
+      const specRes = await app.inject({ method: 'GET', url: '/docs/json' });
+      const spec = specRes.json() as {
+        components?: { schemas?: Record<string, { properties?: { children?: { items?: { $ref?: string } } } }> };
+      };
+      expect(spec.components?.schemas?.DeptTreeNode?.properties?.children?.items?.$ref).toBe(
+        '#/components/schemas/DeptTreeNode'
+      );
+      expect(spec.components?.schemas?.MenuTreeNode?.properties?.children?.items?.$ref).toBe(
+        '#/components/schemas/MenuTreeNode'
+      );
+
+      // 3. Redis session secondary indexes + O(1) force-logout
+      const loginIdxRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { 'tenant-id': '1' },
+        payload: { username: 'admin', password: 'admin123' },
+      });
+      const idxData = loginIdxRes.json().data as { accessToken: string; refreshToken: string };
+      const idxAccessPayload = JSON.parse(
+        Buffer.from(idxData.accessToken.split('.')[1], 'base64url').toString('utf8')
+      ) as { jti: string };
+      const idxRefreshPayload = JSON.parse(
+        Buffer.from(idxData.refreshToken.split('.')[1], 'base64url').toString('utf8')
+      ) as { jti: string };
+
+      expect(await app.redis.sismember(redisKeys.userSessions(1, 1), idxAccessPayload.jti)).toBe(1);
+      expect(await app.redis.sismember(redisKeys.userRefreshTokens(1, 1), idxRefreshPayload.jti)).toBe(1);
+      expect(await app.redis.sismember(redisKeys.tenantUsers(1), '1')).toBe(1);
+
+      const forceKick = await app.inject({
+        method: 'DELETE',
+        url: `/admin-api/system/online/force-logout?jti=${idxAccessPayload.jti}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(forceKick.statusCode).toBe(200);
+      expect(await app.redis.sismember(redisKeys.userSessions(1, 1), idxAccessPayload.jti)).toBe(0);
+      expect(await app.redis.sismember(redisKeys.userRefreshTokens(1, 1), idxRefreshPayload.jti)).toBe(0);
+
+      // 4. Batched notice push creates notify messages
+      const noticeRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/notice/create',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { title: `BatchNotice_${suffix}`, type: 1, content: 'Batch push body', status: 0 },
+      });
+      pushedNoticeId = noticeRes.json().data.id as number;
+      const pushRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/notice/push',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { id: pushedNoticeId },
+      });
+      expect(pushRes.statusCode).toBe(200);
+      expect((pushRes.json().data as { pushedCount: number }).pushedCount).toBeGreaterThanOrEqual(1);
+
+      // 5. Transactional, deduplicated, quota-locked user Excel import
+      const tempTenantRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/tenant/create',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: {
+          name: `ImportTenant_${suffix}`,
+          contactName: 'Owner',
+          packageId: 1,
+          accountCount: 2,
+          status: 0,
+          expireTime: '2035-01-01T00:00:00.000Z',
+          adminUsername: `tadmin_${suffix}`,
+          adminPassword: 'Password123',
+        },
+      });
+      expect(tempTenantRes.statusCode).toBe(200);
+      tempTenantId = tempTenantRes.json().data.id as number;
+
+      const tLogin = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { 'tenant-id': String(tempTenantId) },
+        payload: { username: `tadmin_${suffix}`, password: 'Password123' },
+      });
+      const tToken = tLogin.json().data.accessToken as string;
+
+      const importBuf = await exportToExcelBuffer(
+        '用户导入',
+        [
+          { header: '用户名', key: 'username' },
+          { header: '昵称', key: 'nickname' },
+          { header: '密码', key: 'password' },
+          { header: '手机号', key: 'mobile' },
+          { header: '邮箱', key: 'email' },
+        ],
+        [
+          { username: `imp1_${suffix}`, nickname: 'User 1', password: 'Password123', mobile: '', email: '' },
+          { username: `imp1_${suffix}`, nickname: 'Dup In File', password: 'Password123', mobile: '', email: '' },
+          { username: `bad_${suffix}`, nickname: 'Short Pwd', password: '123', mobile: '', email: '' },
+          { username: `imp2_${suffix}`, nickname: 'Over Quota', password: 'Password123', mobile: '', email: '' },
+        ]
+      );
+
+      const boundary = '----ImportBoundaryP0';
+      const head = Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="users.xlsx"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n`
+      );
+      const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
+      const importRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/user/import',
+        headers: {
+          Authorization: `Bearer ${tToken}`,
+          'content-type': `multipart/form-data; boundary=${boundary}`,
+        },
+        payload: Buffer.concat([head, importBuf, tail]),
+      });
+      expect(importRes.statusCode).toBe(200);
+      const importBody = importRes.json().data as { created: number; skipped: number; errors: string[] };
+      expect(importBody.created).toBe(1);
+      expect(importBody.skipped).toBe(3);
+      expect(importBody.errors.some((e) => e.includes('重复'))).toBe(true);
+      expect(importBody.errors.some((e) => e.includes('额度上限'))).toBe(true);
+
+      // 6. Batched cleanExpiredLogs cleans infra_operate_log, infra_login_log, and infra_job_log
+      const expiredTime = new Date(Date.now() - 45 * 86400 * 1000);
+      const [opRow] = await db
+        .insert(infraOperateLog)
+        .values({
+          userId: 1,
+          username: 'admin',
+          module: `cleanup_${suffix}`,
+          method: 'POST',
+          url: '/admin-api/test',
+          tenantId: 1,
+          createTime: expiredTime,
+          updateTime: expiredTime,
+        })
+        .returning({ id: infraOperateLog.id });
+      oldOpLogId = opRow.id;
+
+      const [loginRow] = await db
+        .insert(infraLoginLog)
+        .values({
+          userId: 1,
+          username: `cleanup_${suffix}`,
+          result: 0,
+          message: 'old',
+          tenantId: 1,
+          createTime: expiredTime,
+          updateTime: expiredTime,
+        })
+        .returning({ id: infraLoginLog.id });
+      oldLoginLogId = loginRow.id;
+
+      const [jobRow] = await db
+        .insert(infraJob)
+        .values({
+          name: `cleanup_test_${suffix}`,
+          handlerName: 'cleanExpiredLogs',
+          handlerParam: '{"retentionDays":30}',
+          cronExpression: '0 0 1 1 *',
+          status: 1,
+        })
+        .returning({ id: infraJob.id });
+      cleanupJobId = jobRow.id;
+
+      const [jobLogRow] = await db
+        .insert(infraJobLog)
+        .values({
+          jobId: cleanupJobId,
+          handlerName: 'cleanExpiredLogs',
+          handlerParam: '{}',
+          status: 0,
+          duration: 1,
+          result: 'old',
+          beginTime: expiredTime,
+          endTime: expiredTime,
+          createTime: expiredTime,
+          updateTime: expiredTime,
+        })
+        .returning({ id: infraJobLog.id });
+      oldJobLogId = jobLogRow.id;
+
+      const execRes = await jobScheduler.executeOnce(cleanupJobId, app.redis);
+      expect(execRes.status).toBe(0);
+      expect(execRes.result).toContain('operate logs');
+      expect(execRes.result).toContain('login logs');
+      expect(execRes.result).toContain('job logs');
+
+      const [opStill] = await db.select().from(infraOperateLog).where(eq(infraOperateLog.id, oldOpLogId));
+      const [loginStill] = await db.select().from(infraLoginLog).where(eq(infraLoginLog.id, oldLoginLogId));
+      const [jobLogStill] = await db.select().from(infraJobLog).where(eq(infraJobLog.id, oldJobLogId));
+      expect(opStill).toBeUndefined();
+      expect(loginStill).toBeUndefined();
+      expect(jobLogStill).toBeUndefined();
+    } finally {
+      if (createdDeptIds.length > 0) {
+        await db.delete(sysDept).where(inArray(sysDept.id, createdDeptIds));
+      }
+      if (createdMenuIds.length > 0) {
+        await db.delete(sysMenu).where(inArray(sysMenu.id, createdMenuIds));
+      }
+      if (pushedNoticeId) {
+        await db.delete(sysNotifyMessage).where(eq(sysNotifyMessage.title, `BatchNotice_${suffix}`));
+        await db.delete(sysNotice).where(eq(sysNotice.id, pushedNoticeId));
+      }
+      if (tempTenantId) {
+        await db.delete(sysUserRole).where(eq(sysUserRole.tenantId, tempTenantId));
+        await db.delete(sysRoleMenu).where(eq(sysRoleMenu.tenantId, tempTenantId));
+        await db.delete(sysUser).where(eq(sysUser.tenantId, tempTenantId));
+        await db.delete(sysRole).where(eq(sysRole.tenantId, tempTenantId));
+        await db.delete(sysDept).where(eq(sysDept.tenantId, tempTenantId));
+        await db.delete(sysTenant).where(eq(sysTenant.id, tempTenantId));
+        await app.redis.del(redisKeys.tenantUsers(tempTenantId));
+      }
+      if (cleanupJobId) {
+        await db.delete(infraJobLog).where(eq(infraJobLog.jobId, cleanupJobId));
+        await db.delete(infraJob).where(eq(infraJob.id, cleanupJobId));
+      }
+      if (oldOpLogId) await db.delete(infraOperateLog).where(eq(infraOperateLog.id, oldOpLogId));
+      if (oldLoginLogId) await db.delete(infraLoginLog).where(eq(infraLoginLog.id, oldLoginLogId));
+      if (oldJobLogId) await db.delete(infraJobLog).where(eq(infraJobLog.id, oldJobLogId));
+    }
+  });
+
+  it('streams file uploads/downloads with ETag/304 & HTTP Range 206, streams Excel exports, renews/times out job locks, and enforces dept data scope + cache', async () => {
+    let uploadedFileId = 0;
+    let uploadedFilePath = '';
+    let watchdogJobId = 0;
+    let timeoutJobId = 0;
+    let createdInScopeDeptId = 0;
+
+    try {
+      // 1. Streaming file upload + ETag/304 + HTTP Range 206 + 416
+      const boundary = '----StreamBoundaryP1';
+      const content = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+      const payload = [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="file"; filename="stream-test.txt"',
+        'Content-Type: text/plain',
+        '',
+        content,
+        `--${boundary}--`,
+        '',
+      ].join('\r\n');
+
+      const uploadRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/infra/file/upload?folder=streamtest',
+        headers: {
+          Authorization: `Bearer ${adminToken}`,
+          'content-type': `multipart/form-data; boundary=${boundary}`,
+        },
+        payload,
+      });
+      expect(uploadRes.statusCode).toBe(200);
+      const uploaded = uploadRes.json().data as { id: number; path: string; url: string; size: number };
+      uploadedFileId = uploaded.id;
+      uploadedFilePath = uploaded.path;
+      expect(uploaded.size).toBe(content.length);
+
+      const fullRes = await app.inject({ method: 'GET', url: uploaded.url });
+      expect(fullRes.statusCode).toBe(200);
+      expect(fullRes.body).toBe(content);
+      expect(fullRes.headers['accept-ranges']).toBe('bytes');
+      const etag = fullRes.headers.etag as string;
+      expect(etag).toBeTruthy();
+
+      const notModRes = await app.inject({
+        method: 'GET',
+        url: uploaded.url,
+        headers: { 'if-none-match': etag },
+      });
+      expect(notModRes.statusCode).toBe(304);
+
+      const rangeRes = await app.inject({
+        method: 'GET',
+        url: uploaded.url,
+        headers: { range: 'bytes=10-19' },
+      });
+      expect(rangeRes.statusCode).toBe(206);
+      expect(rangeRes.headers['content-range']).toBe(`bytes 10-19/${content.length}`);
+      expect(rangeRes.body).toBe('ABCDEFGHIJ');
+
+      const badRangeRes = await app.inject({
+        method: 'GET',
+        url: uploaded.url,
+        headers: { range: 'bytes=999-1200' },
+      });
+      expect(badRangeRes.statusCode).toBe(416);
+
+      // 2. Streaming Excel export produces a valid parseable workbook
+      const exportRes = await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/user/export',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(exportRes.statusCode).toBe(200);
+      const exportedRows = await parseExcelBuffer(exportRes.rawPayload, [
+        'id',
+        'username',
+        'nickname',
+        'mobile',
+        'email',
+        'statusText',
+        'createTime',
+      ]);
+      expect(exportedRows.some((r) => r.username === 'admin')).toBe(true);
+
+      // 3. Job lock renewal watchdog keeps lock alive beyond initial TTL, and timeout aborts hung job
+      const [wdJob] = await db
+        .insert(infraJob)
+        .values({
+          name: `watchdog_job_${suffix}`,
+          handlerName: 'demoHeartbeat',
+          handlerParam: '{"delayMs":260}',
+          cronExpression: '0 0 1 1 *',
+          status: 1,
+        })
+        .returning({ id: infraJob.id });
+      watchdogJobId = wdJob.id;
+
+      const runPromise = jobScheduler.executeOnce(watchdogJobId, app.redis, { lockTtlMs: 120, timeoutMs: 2000 });
+      await new Promise((r) => setTimeout(r, 170));
+      // Lock would have expired at 120ms without watchdog renewal; second worker must still be blocked
+      const overlapRes = await jobScheduler.executeOnce(watchdogJobId, app.redis, { lockTtlMs: 120, timeoutMs: 2000 });
+      expect(overlapRes.status).toBe(1);
+      expect(overlapRes.result).toContain('already running');
+      const wdResult = await runPromise;
+      expect(wdResult.status).toBe(0);
+      expect(wdResult.result).toContain('Heartbeat OK');
+
+      const [toJob] = await db
+        .insert(infraJob)
+        .values({
+          name: `timeout_job_${suffix}`,
+          handlerName: 'demoHeartbeat',
+          handlerParam: '{"delayMs":500}',
+          cronExpression: '0 0 1 1 *',
+          status: 1,
+        })
+        .returning({ id: infraJob.id });
+      timeoutJobId = toJob.id;
+      const toResult = await jobScheduler.executeOnce(timeoutJobId, app.redis, { lockTtlMs: 500, timeoutMs: 80 });
+      expect(toResult.status).toBe(1);
+      expect(toResult.result).toContain('timed out');
+
+      // 4. sys_dept data scope enforcement + dept tree Redis cache invalidation
+      await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/role/assign-data-scope',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { roleId: scopeRoleId, dataScope: DATA_SCOPE.DEPT, dataScopeDeptIds: [] },
+      });
+      await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/role/assign-menu',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { roleId: scopeRoleId, menuIds: [1, 13, 131, 132, 133] },
+      });
+      const scopedLogin = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { 'tenant-id': '1' },
+        payload: { username: dept2Username, password: 'Password123' },
+      });
+      const scopedToken = scopedLogin.json().data.accessToken as string;
+
+      const scopedDeptList = await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/dept/list',
+        headers: { Authorization: `Bearer ${scopedToken}` },
+      });
+      expect(scopedDeptList.statusCode).toBe(200);
+      const visibleDeptIds = (scopedDeptList.json().data as Array<{ id: number }>).map((d) => d.id);
+      expect(visibleDeptIds).toEqual([2]);
+
+      const oosCreateDept = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/dept/create',
+        headers: { Authorization: `Bearer ${scopedToken}` },
+        payload: { parentId: 3, name: `OosDept_${suffix}`, sort: 1, status: 0 },
+      });
+      expect(oosCreateDept.statusCode).toBe(403);
+
+      const rootCreateDept = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/dept/create',
+        headers: { Authorization: `Bearer ${scopedToken}` },
+        payload: { parentId: 0, name: `RootDept_${suffix}`, sort: 1, status: 0 },
+      });
+      expect(rootCreateDept.statusCode).toBe(403);
+
+      const oosUpdateDept = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/dept/update',
+        headers: { Authorization: `Bearer ${scopedToken}` },
+        payload: { id: 3, parentId: 1, name: `Hack_${suffix}`, sort: 1, status: 0 },
+      });
+      expect(oosUpdateDept.statusCode).toBe(403);
+
+      const oosDeleteDept = await app.inject({
+        method: 'DELETE',
+        url: '/admin-api/system/dept/delete?id=3',
+        headers: { Authorization: `Bearer ${scopedToken}` },
+      });
+      expect(oosDeleteDept.statusCode).toBe(403);
+
+      // Populate dept cache via user/page, then create an in-scope child dept and verify cache invalidates
+      await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/user/page?pageNo=1&pageSize=10',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(await app.redis.exists(redisKeys.deptTree(1))).toBe(1);
+
+      const inScopeCreate = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/dept/create',
+        headers: { Authorization: `Bearer ${scopedToken}` },
+        payload: { parentId: 2, name: `InScopeDept_${suffix}`, sort: 9, status: 0 },
+      });
+      expect(inScopeCreate.statusCode).toBe(200);
+      createdInScopeDeptId = inScopeCreate.json().data.id as number;
+      expect(await app.redis.exists(redisKeys.deptTree(1))).toBe(0);
+    } finally {
+      if (uploadedFilePath) await getStorageDriver().remove(uploadedFilePath).catch(() => {});
+      if (uploadedFileId) await db.delete(infraFile).where(eq(infraFile.id, uploadedFileId));
+      if (watchdogJobId) {
+        await db.delete(infraJobLog).where(eq(infraJobLog.jobId, watchdogJobId));
+        await db.delete(infraJob).where(eq(infraJob.id, watchdogJobId));
+      }
+      if (timeoutJobId) {
+        await db.delete(infraJobLog).where(eq(infraJobLog.jobId, timeoutJobId));
+        await db.delete(infraJob).where(eq(infraJob.id, timeoutJobId));
+      }
+      if (createdInScopeDeptId) {
+        await db.delete(sysDept).where(eq(sysDept.id, createdInScopeDeptId));
+        await app.redis.del(redisKeys.deptTree(1));
+      }
+    }
+  });
+
+  it('persists codegen configs, exports valid PKZIP archives, resolves tenant by Host domain, and localizes errors via Accept-Language', async () => {
+    let importedTableId = 0;
+    let reimportedTableId = 0;
+    let domainTenantId = 0;
+    const customHost = `acme-${suffix}.example.com`;
+
+    try {
+      // 1. Codegen import -> detail -> update -> preview -> sync -> ZIP download -> delete -> re-import
+      const importRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/infra/codegen/import',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { tableNames: ['sys_post'] },
+      });
+      expect(importRes.statusCode).toBe(200);
+      const importedIds = (importRes.json().data as { importedIds: number[] }).importedIds;
+      expect(importedIds.length).toBe(1);
+      importedTableId = importedIds[0];
+
+      const detailRes = await app.inject({
+        method: 'GET',
+        url: `/admin-api/infra/codegen/detail?id=${importedTableId}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(detailRes.statusCode).toBe(200);
+      const detail = detailRes.json().data as {
+        table: { id: number; businessName: string };
+        columns: Array<{
+          id: number;
+          columnName: string;
+          columnComment: string;
+          tsType: 'string' | 'number' | 'boolean';
+          nullable: boolean;
+          htmlType: 'input' | 'textarea' | 'select' | 'radio' | 'switch' | 'datetime' | 'number';
+          dictType: string;
+          listOperation: boolean;
+          listOperationCondition: '=' | 'LIKE' | '>=' | '<=';
+          listOperationResult: boolean;
+          createOperation: boolean;
+          updateOperation: boolean;
+        }>;
+      };
+      expect(detail.columns.length).toBeGreaterThan(0);
+
+      const updatedColumns = detail.columns.map((c) =>
+        c.columnName === 'status'
+          ? { ...c, dictType: 'sys_common_status', htmlType: 'select' as const }
+          : c
+      );
+      const updateRes = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/infra/codegen/update',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: {
+          table: {
+            id: importedTableId,
+            tableComment: 'ERP岗位',
+            moduleName: 'erp',
+            businessName: 'post',
+            className: 'ErpPost',
+            author: 'tester',
+            templateType: 'crud',
+            isTenantScoped: true,
+            remark: 'P2 test',
+          },
+          columns: updatedColumns.map(({ columnName: _cn, ...rest }) => rest),
+        },
+      });
+      expect(updateRes.statusCode).toBe(200);
+
+      const previewRes = await app.inject({
+        method: 'GET',
+        url: `/admin-api/infra/codegen/preview?tableId=${importedTableId}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(previewRes.statusCode).toBe(200);
+      const files = (previewRes.json().data as { files: Array<{ filename: string; content: string }> }).files;
+      expect(files.length).toBe(5);
+      const vueFile = files.find((f) => f.filename === 'frontend/src/views/erp/post/index.vue')!;
+      expect(vueFile).toBeDefined();
+      expect(vueFile.content).toContain('getAdminApiErpErpPostPage');
+      expect(vueFile.content).toContain('DictSelect');
+      expect(vueFile.content).toContain('DictTag');
+      expect(vueFile.content).not.toContain('@/utils/request');
+
+      const syncRes = await app.inject({
+        method: 'POST',
+        url: `/admin-api/infra/codegen/sync?id=${importedTableId}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(syncRes.statusCode).toBe(200);
+
+      const zipRes = await app.inject({
+        method: 'GET',
+        url: `/admin-api/infra/codegen/download?tableId=${importedTableId}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(zipRes.statusCode).toBe(200);
+      expect(zipRes.headers['content-type']).toBe('application/zip');
+      const zipBuf = zipRes.rawPayload;
+      // Validate PKZIP local header magic and inflate first entry payload
+      expect(zipBuf.readUInt32LE(0)).toBe(0x04034b50);
+      const compSize = zipBuf.readUInt32LE(18);
+      const nameLen = zipBuf.readUInt16LE(26);
+      const extraLen = zipBuf.readUInt16LE(28);
+      const entryName = zipBuf.subarray(30, 30 + nameLen).toString('utf8');
+      const entryData = inflateRawSync(zipBuf.subarray(30 + nameLen + extraLen, 30 + nameLen + extraLen + compSize)).toString('utf8');
+      expect(entryName).toBe('backend/src/modules/erp/post/schema.ts');
+      expect(entryData).toContain("pgTable('sys_post'");
+
+      const delRes = await app.inject({
+        method: 'DELETE',
+        url: `/admin-api/infra/codegen/delete?id=${importedTableId}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(delRes.statusCode).toBe(200);
+
+      // Partial unique index allows re-importing soft-deleted table
+      const reimportRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/infra/codegen/import',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { tableNames: ['sys_post'] },
+      });
+      expect(reimportRes.statusCode).toBe(200);
+      reimportedTableId = (reimportRes.json().data as { importedIds: number[] }).importedIds[0] ?? 0;
+      expect(reimportedTableId).toBeGreaterThan(0);
+
+      // 2. Tenant domain Host resolution & cache invalidation
+      const createTenantRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/tenant/create',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: {
+          name: `DomainTenant_${suffix}`,
+          contactName: 'Admin',
+          packageId: 1,
+          domain: `HTTPS://${customHost.toUpperCase()}:8443/app`,
+          accountCount: 10,
+          status: 0,
+          expireTime: '2035-01-01T00:00:00.000Z',
+          adminUsername: `dadmin_${suffix}`,
+          adminPassword: 'Password123',
+        },
+      });
+      expect(createTenantRes.statusCode).toBe(200);
+      domainTenantId = createTenantRes.json().data.id as number;
+
+      const byDomainRes = await app.inject({
+        method: 'GET',
+        url: `/admin-api/system/tenant/get-id-by-domain?domain=${customHost}`,
+      });
+      expect(byDomainRes.statusCode).toBe(200);
+      expect(byDomainRes.json().data.id).toBe(domainTenantId);
+      expect(await app.redis.get(redisKeys.tenantDomain(customHost))).toBe(String(domainTenantId));
+
+      // Login omitting tenant-id header; Host header must resolve to domainTenantId
+      const hostLoginRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { host: `${customHost}:3000` },
+        payload: { username: `dadmin_${suffix}`, password: 'Password123' },
+      });
+      expect(hostLoginRes.statusCode).toBe(200);
+      const hostToken = hostLoginRes.json().data.accessToken as string;
+      const hostJwt = JSON.parse(Buffer.from(hostToken.split('.')[1], 'base64url').toString('utf8')) as {
+        tenantId: number;
+      };
+      expect(hostJwt.tenantId).toBe(domainTenantId);
+
+      // 3. Backend Accept-Language localization
+      const en401 = await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/user/profile',
+        headers: { 'accept-language': 'en-US,en;q=0.9' },
+      });
+      expect(en401.statusCode).toBe(401);
+      expect(en401.json().msg).toBe('Unauthorized or session expired');
+
+      const zh401 = await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/user/profile',
+        headers: { 'accept-language': 'zh-CN,zh;q=0.9' },
+      });
+      expect(zh401.statusCode).toBe(401);
+      expect(zh401.json().msg).toBe('未登录或登录已过期');
+    } finally {
+      const cgIds = [importedTableId, reimportedTableId].filter((id) => id > 0);
+      if (cgIds.length > 0) {
+        await db.delete(infraCodegenColumn).where(inArray(infraCodegenColumn.tableId, cgIds));
+        await db.delete(infraCodegenTable).where(inArray(infraCodegenTable.id, cgIds));
+      }
+      if (domainTenantId) {
+        await db.delete(sysUserRole).where(eq(sysUserRole.tenantId, domainTenantId));
+        await db.delete(sysRoleMenu).where(eq(sysRoleMenu.tenantId, domainTenantId));
+        await db.delete(sysUser).where(eq(sysUser.tenantId, domainTenantId));
+        await db.delete(sysRole).where(eq(sysRole.tenantId, domainTenantId));
+        await db.delete(sysDept).where(eq(sysDept.tenantId, domainTenantId));
+        await db.delete(sysTenant).where(eq(sysTenant.id, domainTenantId));
+        await app.redis.del(redisKeys.tenantDomain(customHost), redisKeys.tenantUsers(domainTenantId));
+      }
+    }
   });
 });

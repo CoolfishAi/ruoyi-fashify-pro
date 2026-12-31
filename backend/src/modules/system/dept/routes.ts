@@ -1,4 +1,4 @@
-import { and, asc, eq, ilike } from 'drizzle-orm';
+import { and, asc, eq, ilike, inArray } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { getCurrentTenantId } from '@/framework/context/request-context';
@@ -14,6 +14,7 @@ import { ok } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, idOkSchema, okSchema } from '@/framework/response/schemas';
 import { requirePermission } from '@/framework/security/auth';
+import { invalidateTenantDeptCache, resolveDataScope } from '@/framework/security/data-scope';
 import { buildTree } from '@/framework/utils/tree';
 import { sysUser } from '@/modules/system/user/schema';
 import { sysDept } from './schema';
@@ -29,15 +30,15 @@ const deptNodeBaseSchema = z.object({
   status: z.number(),
 });
 
-const deptNodeSchema = deptNodeBaseSchema.extend({
-  children: z
-    .array(
-      deptNodeBaseSchema.extend({
-        children: z.array(deptNodeBaseSchema).optional(),
-      })
-    )
-    .optional(),
-});
+export type DeptTreeNode = z.infer<typeof deptNodeBaseSchema> & {
+  children?: DeptTreeNode[];
+};
+
+export const deptNodeSchema: z.ZodType<DeptTreeNode> = deptNodeBaseSchema
+  .extend({
+    children: z.lazy(() => deptNodeSchema.array()).optional(),
+  })
+  .describe('DeptTreeNode');
 
 async function wouldCreateDeptCycle(tenantId: number, id: number, nextParentId: number): Promise<boolean> {
   if (nextParentId === 0) return false;
@@ -73,12 +74,17 @@ export const deptRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const { name, status } = request.query;
+      const scope = await resolveDataScope(request.authUser!, app.redis);
+      if (scope.kind === 'filtered' && scope.deptIds.length === 0) {
+        return ok([]);
+      }
       const rows = await db
         .select()
         .from(sysDept)
         .where(
           tenantWhere(
             sysDept,
+            scope.kind === 'filtered' ? inArray(sysDept.id, scope.deptIds) : undefined,
             name ? ilike(sysDept.name, `%${escapeLike(name)}%`) : undefined,
             status !== undefined ? eq(sysDept.status, status) : undefined
           )
@@ -113,11 +119,21 @@ export const deptRoutes: FastifyPluginAsyncZod = async (app) => {
         },
       },
     },
-    async () => {
+    async (request) => {
+      const scope = await resolveDataScope(request.authUser!, app.redis);
+      if (scope.kind === 'filtered' && scope.deptIds.length === 0) {
+        return ok([]);
+      }
       const rows = await db
         .select()
         .from(sysDept)
-        .where(tenantWhere(sysDept, eq(sysDept.status, 0)))
+        .where(
+          tenantWhere(
+            sysDept,
+            eq(sysDept.status, 0),
+            scope.kind === 'filtered' ? inArray(sysDept.id, scope.deptIds) : undefined
+          )
+        )
         .orderBy(asc(sysDept.sort), asc(sysDept.id));
       return ok(
         buildTree(
@@ -156,6 +172,12 @@ export const deptRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const tenantId = getCurrentTenantId();
+      const scope = await resolveDataScope(request.authUser!, app.redis);
+      if (scope.kind === 'filtered') {
+        if (request.body.parentId === 0 || !scope.deptIds.includes(request.body.parentId)) {
+          throw new BizError(403, '无权限在数据权限范围外创建部门', 403);
+        }
+      }
       if (request.body.parentId !== 0) {
         const [parent] = await db
           .select({ id: sysDept.id })
@@ -167,6 +189,7 @@ export const deptRoutes: FastifyPluginAsyncZod = async (app) => {
         .insert(sysDept)
         .values({ ...request.body, tenantId, ...auditCreateFields() })
         .returning({ id: sysDept.id });
+      await invalidateTenantDeptCache(app.redis, tenantId);
       return ok({ id: created.id });
     }
   );
@@ -193,6 +216,12 @@ export const deptRoutes: FastifyPluginAsyncZod = async (app) => {
     async (request) => {
       const tenantId = getCurrentTenantId();
       const { id, ...body } = request.body;
+      const scope = await resolveDataScope(request.authUser!, app.redis);
+      if (scope.kind === 'filtered') {
+        if (!scope.deptIds.includes(id) || body.parentId === 0 || !scope.deptIds.includes(body.parentId)) {
+          throw new BizError(403, '无权限修改数据权限范围外的部门', 403);
+        }
+      }
       if (body.parentId !== 0) {
         const [parent] = await db
           .select({ id: sysDept.id })
@@ -209,6 +238,7 @@ export const deptRoutes: FastifyPluginAsyncZod = async (app) => {
         .where(tenantWhere(sysDept, eq(sysDept.id, id)))
         .returning({ id: sysDept.id });
       if (updated.length === 0) throw new BizError(404, '部门不存在', 404);
+      await invalidateTenantDeptCache(app.redis, tenantId);
       return ok(true);
     }
   );
@@ -224,8 +254,14 @@ export const deptRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (request) => {
+      const tenantId = getCurrentTenantId();
       const { id } = request.query;
       if (id === 1) throw new BizError(400, '不能删除默认根部门');
+
+      const scope = await resolveDataScope(request.authUser!, app.redis);
+      if (scope.kind === 'filtered' && !scope.deptIds.includes(id)) {
+        throw new BizError(403, '无权限删除数据权限范围外的部门', 403);
+      }
 
       const child = await db
         .select({ id: sysDept.id })
@@ -247,6 +283,7 @@ export const deptRoutes: FastifyPluginAsyncZod = async (app) => {
         .where(tenantWhere(sysDept, eq(sysDept.id, id)))
         .returning({ id: sysDept.id });
       if (deleted.length === 0) throw new BizError(404, '部门不存在', 404);
+      await invalidateTenantDeptCache(app.redis, tenantId);
       return ok(true);
     }
   );

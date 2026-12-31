@@ -1,7 +1,16 @@
-import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdir, readFile, stat as fsStat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { Readable, Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3';
 
 const FILE_CONTENT_PREFIX = '/admin-api/infra/file/content/';
 const DEV_FALLBACK_FILE_SECRET = 'ruoyi_fastify_access_secret_dev_change_me_2026';
@@ -66,10 +75,33 @@ export interface StoredFileResult {
   storage: 'local' | 's3';
 }
 
+export interface StoredStreamResult extends StoredFileResult {
+  size: number;
+}
+
+export interface FileStatResult {
+  size: number;
+  contentType?: string;
+  etag?: string;
+  lastModified?: Date;
+}
+
+export interface FileStreamResult extends FileStatResult {
+  stream: Readable;
+}
+
 export interface StorageDriver {
   readonly name: 'local' | 's3';
   save(input: { buffer: Buffer; originalName: string; mimeType: string; folder: string }): Promise<StoredFileResult>;
+  saveStream(input: {
+    stream: Readable;
+    originalName: string;
+    mimeType: string;
+    folder: string;
+  }): Promise<StoredStreamResult>;
+  stat(storagePath: string): Promise<FileStatResult | null>;
   read(storagePath: string): Promise<{ buffer: Buffer; contentType?: string } | null>;
+  readStream(storagePath: string, range?: { start: number; end: number }): Promise<FileStreamResult | null>;
   remove(storagePath: string): Promise<void>;
 }
 
@@ -111,6 +143,50 @@ class LocalStorageDriver implements StorageDriver {
     };
   }
 
+  async saveStream(input: {
+    stream: Readable;
+    originalName: string;
+    mimeType: string;
+    folder: string;
+  }): Promise<StoredStreamResult> {
+    const key = buildObjectKey(input.folder, input.originalName);
+    const fullPath = this.resolveSafePath(key);
+    await mkdir(dirname(fullPath), { recursive: true });
+    let size = 0;
+    const counter = new Transform({
+      transform(chunk, _encoding, callback) {
+        size += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk));
+        callback(null, chunk);
+      },
+    });
+    try {
+      await pipeline(input.stream, counter, createWriteStream(fullPath));
+    } catch (err) {
+      await unlink(fullPath).catch(() => {});
+      throw err;
+    }
+    return {
+      path: key,
+      url: `${this.publicBaseUrl}/${key}`,
+      storage: 'local',
+      size,
+    };
+  }
+
+  async stat(storagePath: string): Promise<FileStatResult | null> {
+    try {
+      const fullPath = this.resolveSafePath(storagePath);
+      const st = await fsStat(fullPath);
+      return {
+        size: st.size,
+        etag: `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`,
+        lastModified: st.mtime,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async read(storagePath: string): Promise<{ buffer: Buffer; contentType?: string } | null> {
     try {
       const fullPath = this.resolveSafePath(storagePath);
@@ -119,6 +195,14 @@ class LocalStorageDriver implements StorageDriver {
     } catch {
       return null;
     }
+  }
+
+  async readStream(storagePath: string, range?: { start: number; end: number }): Promise<FileStreamResult | null> {
+    const info = await this.stat(storagePath);
+    if (!info) return null;
+    const fullPath = this.resolveSafePath(storagePath);
+    const stream = createReadStream(fullPath, range ? { start: range.start, end: range.end } : undefined);
+    return { ...info, stream };
   }
 
   async remove(storagePath: string): Promise<void> {
@@ -170,6 +254,42 @@ class S3StorageDriver implements StorageDriver {
     return { path: key, url, storage: 's3' };
   }
 
+  async saveStream(input: {
+    stream: Readable;
+    originalName: string;
+    mimeType: string;
+    folder: string;
+  }): Promise<StoredStreamResult> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of input.stream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const buffer = Buffer.concat(chunks);
+    const stored = await this.save({
+      buffer,
+      originalName: input.originalName,
+      mimeType: input.mimeType,
+      folder: input.folder,
+    });
+    return { ...stored, size: buffer.length };
+  }
+
+  async stat(storagePath: string): Promise<FileStatResult | null> {
+    try {
+      const res = await this.client.send(
+        new HeadObjectCommand({ Bucket: this.bucket, Key: storagePath })
+      );
+      return {
+        size: Number(res.ContentLength ?? 0),
+        contentType: res.ContentType,
+        etag: res.ETag,
+        lastModified: res.LastModified,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   async read(storagePath: string): Promise<{ buffer: Buffer; contentType?: string } | null> {
     try {
       const res = await this.client.send(
@@ -178,6 +298,32 @@ class S3StorageDriver implements StorageDriver {
       if (!res.Body) return null;
       const bytes = await res.Body.transformToByteArray();
       return { buffer: Buffer.from(bytes), contentType: res.ContentType };
+    } catch {
+      return null;
+    }
+  }
+
+  async readStream(storagePath: string, range?: { start: number; end: number }): Promise<FileStreamResult | null> {
+    try {
+      const res = await this.client.send(
+        new GetObjectCommand({
+          Bucket: this.bucket,
+          Key: storagePath,
+          ...(range ? { Range: `bytes=${range.start}-${range.end}` } : {}),
+        })
+      );
+      if (!res.Body) return null;
+      const stream =
+        res.Body instanceof Readable
+          ? res.Body
+          : Readable.from(res.Body as AsyncIterable<Uint8Array>);
+      return {
+        stream,
+        size: Number(res.ContentLength ?? 0),
+        contentType: res.ContentType,
+        etag: res.ETag,
+        lastModified: res.LastModified,
+      };
     } catch {
       return null;
     }

@@ -10,6 +10,7 @@ import { PLATFORM_TENANT_ID, SUPER_ADMIN_ROLE_CODE } from '@/framework/security/
 import { resolveDataScope } from '@/framework/security/data-scope';
 import {
   consumeRefreshToken,
+  getOnlineSession,
   listOnlineSessions,
   type OnlineSessionInfo,
   parseDurationToSeconds,
@@ -33,9 +34,10 @@ const onlineItemSchema = z.object({
 
 async function filterSessionsByScope(
   sessions: OnlineSessionInfo[],
-  authUser: NonNullable<Parameters<typeof resolveDataScope>[0]>
+  authUser: NonNullable<Parameters<typeof resolveDataScope>[0]>,
+  redis?: Parameters<typeof resolveDataScope>[1]
 ): Promise<OnlineSessionInfo[]> {
-  const scope = await resolveDataScope(authUser);
+  const scope = await resolveDataScope(authUser, redis);
   if (scope.kind === 'all') return sessions;
   const deptSet = new Set(scope.deptIds);
   return sessions.filter(
@@ -85,7 +87,7 @@ export const onlineRoutes: FastifyPluginAsyncZod = async (app) => {
       const authUser = request.authUser!;
       const { pageNo, pageSize, username } = request.query;
       let sessions = await listOnlineSessions(app.redis, authUser.tenantId, authUser.isPlatformAdmin);
-      sessions = await filterSessionsByScope(sessions, authUser);
+      sessions = await filterSessionsByScope(sessions, authUser, app.redis);
       if (username) {
         const lower = username.toLowerCase();
         sessions = sessions.filter((s) => s.username.toLowerCase().includes(lower));
@@ -107,17 +109,22 @@ export const onlineRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const authUser = request.authUser!;
-      const rawSessions = await listOnlineSessions(app.redis, authUser.tenantId, authUser.isPlatformAdmin);
-      const scopedSessions = await filterSessionsByScope(rawSessions, authUser);
-      const target = scopedSessions.find((s) => s.jti === request.query.jti);
-      if (!target) {
+      const target = await getOnlineSession(app.redis, request.query.jti);
+      if (!target || (!authUser.isPlatformAdmin && target.tenantId !== authUser.tenantId)) {
+        throw new BizError(404, '在线会话不存在或无权操作', 404);
+      }
+      const scopedSessions = await filterSessionsByScope([target], authUser, app.redis);
+      if (scopedSessions.length === 0) {
         throw new BizError(404, '在线会话不存在或无权操作', 404);
       }
       if (!authUser.isPlatformAdmin && (await isPlatformSuperAdminUser(target.tenantId, target.userId))) {
         throw new BizError(403, '仅平台管理员可强退平台超级管理员会话', 403);
       }
       const accessTtl = parseDurationToSeconds(process.env.JWT_ACCESS_EXPIRES_IN ?? '2h', 7200);
-      await revokeAccessSession(app.redis, target.jti, accessTtl);
+      await revokeAccessSession(app.redis, target.jti, accessTtl, {
+        tenantId: target.tenantId,
+        userId: target.userId,
+      });
       if (target.refreshJti) {
         await consumeRefreshToken(app.redis, target.refreshJti);
       }

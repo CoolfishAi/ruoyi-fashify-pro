@@ -3,7 +3,7 @@ import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { db } from '@/framework/database';
 import { escapeLike, tenantWhere } from '@/framework/database/tenant-repository';
-import { exportToExcelBuffer } from '@/framework/excel';
+import { exportToExcelStream } from '@/framework/excel';
 import { pageResult } from '@/framework/response';
 import { pageSchema, toIso } from '@/framework/response/schemas';
 import { requirePermission } from '@/framework/security/auth';
@@ -67,7 +67,7 @@ export const logRoutes: FastifyPluginAsyncZod = async (app) => {
         .select()
         .from(infraOperateLog)
         .where(whereClause)
-        .orderBy(desc(infraOperateLog.id))
+        .orderBy(desc(infraOperateLog.createTime), desc(infraOperateLog.id))
         .limit(pageSize)
         .offset((pageNo - 1) * pageSize);
 
@@ -117,10 +117,10 @@ export const logRoutes: FastifyPluginAsyncZod = async (app) => {
             method ? eq(infraOperateLog.method, method) : undefined
           )
         )
-        .orderBy(desc(infraOperateLog.id))
+        .orderBy(desc(infraOperateLog.createTime), desc(infraOperateLog.id))
         .limit(5000);
 
-      const buffer = await exportToExcelBuffer(
+      const stream = exportToExcelStream(
         '操作日志',
         [
           { header: 'ID', key: 'id', width: 10 },
@@ -149,7 +149,7 @@ export const logRoutes: FastifyPluginAsyncZod = async (app) => {
       reply
         .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         .header('Content-Disposition', 'attachment; filename="operate-logs.xlsx"');
-      return reply.send(buffer);
+      return reply.send(stream);
     }
   );
 
@@ -180,7 +180,7 @@ export const logRoutes: FastifyPluginAsyncZod = async (app) => {
         .select()
         .from(infraLoginLog)
         .where(whereClause)
-        .orderBy(desc(infraLoginLog.id))
+        .orderBy(desc(infraLoginLog.createTime), desc(infraLoginLog.id))
         .limit(pageSize)
         .offset((pageNo - 1) * pageSize);
 
@@ -219,10 +219,10 @@ export const logRoutes: FastifyPluginAsyncZod = async (app) => {
             request.query.username ? ilike(infraLoginLog.username, `%${escapeLike(request.query.username)}%`) : undefined
           )
         )
-        .orderBy(desc(infraLoginLog.id))
+        .orderBy(desc(infraLoginLog.createTime), desc(infraLoginLog.id))
         .limit(5000);
 
-      const buffer = await exportToExcelBuffer(
+      const stream = exportToExcelStream(
         '登录日志',
         [
           { header: 'ID', key: 'id', width: 10 },
@@ -245,7 +245,7 @@ export const logRoutes: FastifyPluginAsyncZod = async (app) => {
       reply
         .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         .header('Content-Disposition', 'attachment; filename="login-logs.xlsx"');
-      return reply.send(buffer);
+      return reply.send(stream);
     }
   );
 };

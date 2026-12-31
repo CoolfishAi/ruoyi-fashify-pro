@@ -161,6 +161,37 @@ class SseManager {
     }
   }
 
+  async publishBatch(
+    redis: Redis,
+    items: Array<{ tenantId: number; userId: number; event: string; data: unknown }>
+  ) {
+    if (items.length === 0) return;
+    if (!this.subRedis) {
+      for (const item of items) {
+        this.deliverLocal(item.tenantId, item.userId, item.event, item.data);
+      }
+      return;
+    }
+
+    const channel = redisKeys.notifyChannel();
+    const BATCH_SIZE = 500;
+    for (let i = 0; i < items.length; i += BATCH_SIZE) {
+      const pipeline = redis.pipeline();
+      const slice = items.slice(i, i + BATCH_SIZE);
+      for (const item of slice) {
+        const payload: BroadcastMessage = {
+          action: 'event',
+          tenantId: item.tenantId,
+          userId: item.userId,
+          event: item.event,
+          data: item.data,
+        };
+        pipeline.publish(channel, JSON.stringify(payload));
+      }
+      await pipeline.exec();
+    }
+  }
+
   deliverLocal(tenantId: number, userId: number, event: string, data: unknown) {
     const set = this.clients.get(this.makeKey(tenantId, userId));
     if (!set) return;

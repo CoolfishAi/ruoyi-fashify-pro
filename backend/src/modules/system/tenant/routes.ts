@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
-import { and, asc, count, desc, eq, ilike, inArray } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import type Redis from 'ioredis';
 import { z } from 'zod';
 import { db } from '@/framework/database';
 import {
@@ -15,12 +16,65 @@ import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, idOkSchema, okSchema, pageSchema, toIso } from '@/framework/response/schemas';
 import { requirePermission, requirePlatformAdmin } from '@/framework/security/auth';
 import { DATA_SCOPE, PLATFORM_TENANT_ID, redisKeys } from '@/framework/security/constants';
+import { invalidateTenantDeptCache } from '@/framework/security/data-scope';
 import { invalidateByPattern, revokeAllTenantSessions } from '@/framework/security/session';
 import { sysDept } from '@/modules/system/dept/schema';
 import { sysMenu } from '@/modules/system/menu/schema';
 import { sysRole, sysRoleMenu } from '@/modules/system/role/schema';
 import { sysUser, sysUserRole } from '@/modules/system/user/schema';
 import { sysTenant, sysTenantPackage } from './schema';
+
+const DOMAIN_CACHE_TTL_SECONDS = 300;
+const DOMAIN_MISS_TTL_SECONDS = 60;
+const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/;
+
+export function normalizeDomain(raw: string | undefined): string {
+  if (!raw) return '';
+  let host = raw.trim().toLowerCase();
+  if (!host) return '';
+  host = host.replace(/^https?:\/\//, '');
+  host = host.split('/')[0] ?? '';
+  if (host.startsWith('[')) {
+    const end = host.indexOf(']');
+    host = end > 0 ? host.slice(1, end) : host;
+  } else {
+    host = host.split(':')[0] ?? '';
+  }
+  return host.trim();
+}
+
+export async function resolveTenantIdByDomain(redis: Redis, rawHost: string | undefined): Promise<number | null> {
+  const host = normalizeDomain(rawHost);
+  if (!host || IPV4_RE.test(host) || host.includes(':')) {
+    return null;
+  }
+
+  const cacheKey = redisKeys.tenantDomain(host);
+  const cached = await redis.get(cacheKey);
+  if (cached !== null) {
+    const parsed = Number(cached);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  }
+
+  const [tenant] = await db
+    .select({ id: sysTenant.id })
+    .from(sysTenant)
+    .where(
+      and(
+        eq(sysTenant.deleted, false),
+        eq(sysTenant.status, 0),
+        sql`lower(${sysTenant.domain}) = ${host}`
+      )
+    )
+    .limit(1);
+
+  if (!tenant) {
+    await redis.set(cacheKey, '0', 'EX', DOMAIN_MISS_TTL_SECONDS);
+    return null;
+  }
+  await redis.set(cacheKey, String(tenant.id), 'EX', DOMAIN_CACHE_TTL_SECONDS);
+  return tenant.id;
+}
 
 async function validatePackageMenuIds(menuIds: number[]): Promise<number[]> {
   const deduped = [...new Set(menuIds)];
@@ -96,6 +150,22 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
         .where(and(eq(sysTenant.name, request.query.name), eq(sysTenant.deleted, false)));
       if (!tenant) throw new BizError(404, '租户不存在', 404);
       return ok({ id: tenant.id });
+    }
+  );
+
+  app.get(
+    '/get-id-by-domain',
+    {
+      schema: {
+        tags: ['租户管理'],
+        querystring: z.object({ domain: z.string().min(1).max(128) }),
+        response: { 200: okSchema(z.object({ id: z.number() })) },
+      },
+    },
+    async (request) => {
+      const tenantId = await resolveTenantIdByDomain(app.redis, request.query.domain);
+      if (!tenantId) throw new BizError(404, '租户不存在', 404);
+      return ok({ id: tenantId });
     }
   );
 
@@ -191,6 +261,7 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
           .insert(sysTenant)
           .values({
             ...body,
+            domain: normalizeDomain(body.domain),
             expireTime: parsedExpire,
             ...auditCreateFields(),
           })
@@ -254,6 +325,7 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
         return tenant;
       });
 
+      await invalidateByPattern(app.redis, redisKeys.tenantDomainPattern());
       return ok({ id: created.id });
     }
   );
@@ -299,10 +371,11 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
 
       const updated = await db
         .update(sysTenant)
-        .set({ ...body, expireTime: parsedExpire, ...auditUpdateFields() })
+        .set({ ...body, domain: normalizeDomain(body.domain), expireTime: parsedExpire, ...auditUpdateFields() })
         .where(notDeletedWhere(sysTenant, eq(sysTenant.id, id)))
         .returning({ id: sysTenant.id });
       if (updated.length === 0) throw new BizError(404, '租户不存在', 404);
+      await invalidateByPattern(app.redis, redisKeys.tenantDomainPattern());
       if (body.status !== 0 || parsedExpire.getTime() <= Date.now()) {
         await revokeAllTenantSessions(app.redis, id);
       } else {
@@ -333,6 +406,8 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
         .returning({ id: sysTenant.id });
       if (deleted.length === 0) throw new BizError(404, '租户不存在', 404);
       await revokeAllTenantSessions(app.redis, request.query.id);
+      await invalidateTenantDeptCache(app.redis, request.query.id);
+      await invalidateByPattern(app.redis, redisKeys.tenantDomainPattern());
       return ok(true);
     }
   );

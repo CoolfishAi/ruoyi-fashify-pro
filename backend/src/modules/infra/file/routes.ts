@@ -122,31 +122,41 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
       const part = await request.file();
       if (!part) throw new BizError(400, '请选择要上传的文件');
 
-      const buffer = await part.toBuffer();
       const folder = request.query.folder.replace(/[^a-zA-Z0-9_-]/g, '') || 'default';
       const driver = getStorageDriver();
-      const stored = await driver.save({
-        buffer,
+      const stored = await driver.saveStream({
+        stream: part.file,
         originalName: part.filename,
         mimeType: part.mimetype,
         folder,
       });
 
+      if (part.file.truncated) {
+        await driver.remove(stored.path).catch(() => {});
+        throw new BizError(413, '文件大小超过上传限制', 413);
+      }
+
       const tenantId = getCurrentTenantId();
-      const [created] = await db
-        .insert(infraFile)
-        .values({
-          name: part.filename.slice(0, 255),
-          path: stored.path,
-          url: stored.url,
-          mimeType: part.mimetype.slice(0, 128),
-          size: buffer.length,
-          storage: stored.storage,
-          folder,
-          tenantId,
-          ...auditCreateFields(),
-        })
-        .returning();
+      let created: typeof infraFile.$inferSelect;
+      try {
+        [created] = await db
+          .insert(infraFile)
+          .values({
+            name: part.filename.slice(0, 255),
+            path: stored.path,
+            url: stored.url,
+            mimeType: part.mimetype.slice(0, 128),
+            size: stored.size,
+            storage: stored.storage,
+            folder,
+            tenantId,
+            ...auditCreateFields(),
+          })
+          .returning();
+      } catch (err) {
+        await driver.remove(stored.path).catch(() => {});
+        throw err;
+      }
 
       return ok({
         id: created.id,
@@ -205,12 +215,12 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
       }
 
       const driver = getStorageDriver();
-      const fileData = await driver.read(rawPath);
-      if (!fileData) {
+      const fileStat = await driver.stat(rawPath);
+      if (!fileStat) {
         return reply.status(404).send({ code: 404, data: null, msg: '文件不存在' });
       }
 
-      const contentType = meta.mimeType || fileData.contentType || 'application/octet-stream';
+      const contentType = meta.mimeType || fileStat.contentType || 'application/octet-stream';
       const lowerMime = contentType.toLowerCase();
       const isActiveScriptable =
         lowerMime.includes('html') ||
@@ -224,6 +234,13 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
         .header('X-Content-Type-Options', 'nosniff')
         .header('Content-Security-Policy', "default-src 'none'; sandbox")
         .header('Cache-Control', 'private, max-age=3600');
+      if (fileStat.etag) {
+        reply.header('ETag', fileStat.etag);
+        const ifNoneMatch = request.headers['if-none-match'];
+        if (typeof ifNoneMatch === 'string' && ifNoneMatch.trim() === fileStat.etag) {
+          return reply.status(304).send();
+        }
+      }
       if (isActiveScriptable) {
         const asciiFallback =
           meta.name
@@ -235,8 +252,46 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
           'Content-Disposition',
           `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`
         );
+      } else {
+        reply.header('Accept-Ranges', 'bytes');
+        const rawRange = request.headers.range;
+        if (typeof rawRange === 'string' && fileStat.size > 0) {
+          const match = /^bytes=(\d*)-(\d*)$/.exec(rawRange.trim());
+          let start = -1;
+          let end = -1;
+          if (match && (match[1] || match[2])) {
+            if (!match[1]) {
+              const suffix = Number(match[2]);
+              if (Number.isInteger(suffix) && suffix > 0) {
+                start = Math.max(0, fileStat.size - suffix);
+                end = fileStat.size - 1;
+              }
+            } else {
+              start = Number(match[1]);
+              end = match[2] ? Math.min(Number(match[2]), fileStat.size - 1) : fileStat.size - 1;
+            }
+          }
+          if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= fileStat.size || end < start) {
+            return reply.status(416).header('Content-Range', `bytes */${fileStat.size}`).send();
+          }
+          const partial = await driver.readStream(rawPath, { start, end });
+          if (!partial) {
+            return reply.status(404).send({ code: 404, data: null, msg: '文件不存在' });
+          }
+          return reply
+            .status(206)
+            .header('Content-Range', `bytes ${start}-${end}/${fileStat.size}`)
+            .header('Content-Length', String(end - start + 1))
+            .send(partial.stream);
+        }
       }
-      return reply.send(fileData.buffer);
+
+      const fileStream = await driver.readStream(rawPath);
+      if (!fileStream) {
+        return reply.status(404).send({ code: 404, data: null, msg: '文件不存在' });
+      }
+      reply.header('Content-Length', String(fileStat.size));
+      return reply.send(fileStream.stream);
     }
   );
 
