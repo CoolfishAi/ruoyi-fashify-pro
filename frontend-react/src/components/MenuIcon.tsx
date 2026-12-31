@@ -1,0 +1,132 @@
+import type { ComponentType, FC } from 'react';
+import {
+  ApiOutlined,
+  AppstoreOutlined,
+  BankOutlined,
+  BellOutlined,
+  BookOutlined,
+  ClockCircleOutlined,
+  ContactsOutlined,
+  ControlOutlined,
+  DashboardOutlined,
+  DesktopOutlined,
+  DownloadOutlined,
+  FileTextOutlined,
+  FolderOpenOutlined,
+  FolderOutlined,
+  IdcardOutlined,
+  KeyOutlined,
+  LineChartOutlined,
+  LinkOutlined,
+  LockOutlined,
+  MailOutlined,
+  MenuOutlined,
+  MessageOutlined,
+  PictureOutlined,
+  PieChartOutlined,
+  RocketOutlined,
+  SearchOutlined,
+  SettingOutlined,
+  SolutionOutlined,
+  StarOutlined,
+  ThunderboltOutlined,
+  ToolOutlined,
+  TrophyOutlined,
+  UnorderedListOutlined,
+  UploadOutlined,
+  UserOutlined,
+} from '@ant-design/icons';
+
+export const ICON_PRESETS = [
+  'Odometer',
+  'Setting',
+  'User',
+  'Avatar',
+  'Menu',
+  'OfficeBuilding',
+  'Postcard',
+  'Collection',
+  'Suitcase',
+  'Bell',
+  'Connection',
+  'Cpu',
+  'Tools',
+  'Document',
+  'FolderOpened',
+  'Timer',
+  'MagicStick',
+  'Monitor',
+  'Grid',
+  'List',
+  'Key',
+  'Lock',
+  'DataLine',
+  'PieChart',
+  'Files',
+  'Picture',
+  'Upload',
+  'Download',
+  'Message',
+  'ChatDotRound',
+  'Search',
+  'Star',
+  'Promotion',
+  'Medal',
+  'Link',
+] as const;
+
+export type IconPreset = (typeof ICON_PRESETS)[number];
+type MenuIconComponent = ComponentType<{ className?: string }>;
+
+const ICON_COMPONENT_MAP: Record<IconPreset, MenuIconComponent> = {
+  Odometer: DashboardOutlined,
+  Setting: SettingOutlined,
+  User: UserOutlined,
+  Avatar: IdcardOutlined,
+  Menu: MenuOutlined,
+  OfficeBuilding: BankOutlined,
+  Postcard: ContactsOutlined,
+  Collection: BookOutlined,
+  Suitcase: SolutionOutlined,
+  Bell: BellOutlined,
+  Connection: ApiOutlined,
+  Cpu: ControlOutlined,
+  Tools: ToolOutlined,
+  Document: FileTextOutlined,
+  FolderOpened: FolderOpenOutlined,
+  Timer: ClockCircleOutlined,
+  MagicStick: ThunderboltOutlined,
+  Monitor: DesktopOutlined,
+  Grid: AppstoreOutlined,
+  List: UnorderedListOutlined,
+  Key: KeyOutlined,
+  Lock: LockOutlined,
+  DataLine: LineChartOutlined,
+  PieChart: PieChartOutlined,
+  Files: FolderOutlined,
+  Picture: PictureOutlined,
+  Upload: UploadOutlined,
+  Download: DownloadOutlined,
+  Message: MailOutlined,
+  ChatDotRound: MessageOutlined,
+  Search: SearchOutlined,
+  Star: StarOutlined,
+  Promotion: RocketOutlined,
+  Medal: TrophyOutlined,
+  Link: LinkOutlined,
+};
+
+export function resolveMenuIconComponent(name?: string | null): MenuIconComponent {
+  if (!name || !Object.hasOwn(ICON_COMPONENT_MAP, name)) {
+    return AppstoreOutlined;
+  }
+  return ICON_COMPONENT_MAP[name as IconPreset];
+}
+
+export const MenuIcon: FC<{ name?: string | null; className?: string }> = ({
+  name,
+  className,
+}) => {
+  const Icon = resolveMenuIconComponent(name);
+  return <Icon className={className} />;
+};

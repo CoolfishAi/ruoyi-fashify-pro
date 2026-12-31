@@ -168,7 +168,7 @@ describe('P1-P3 Infra: Dict, Storage, Excel, Jobs, Notify SSE, Monitor, Codegen 
     expect(server.json().data.nodeVersion).toContain('v');
     expect(redis.json().data.version).toBeTruthy();
     expect(tables.json().data.some((t: { tableName: string }) => t.tableName === 'sys_post')).toBe(true);
-    expect(preview.json().data.files.length).toBe(5);
+    expect(preview.json().data.files.length).toBe(6);
     expect(opLogs.json().data.total).toBeGreaterThanOrEqual(1);
   });
 });

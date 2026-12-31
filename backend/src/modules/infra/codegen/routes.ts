@@ -640,7 +640,67 @@ function generateArtifacts(table: EffectiveTableConfig, columns: EffectiveColumn
     `</script>`,
   ].join('\n');
 
-  // 4. Menu & button permissions SQL
+  // 4. React 19 + Ant Design v6 ProTable view
+  const reactColumns = [
+    `  { title: 'ID', dataIndex: 'id', width: 80, search: false },`,
+    ...effectiveListCols.slice(0, 6).map((c) => {
+      const prop = toCamel(c.columnName);
+      const label = (c.columnComment || prop).replace(/'/g, "\\'");
+      return `  { title: '${label}', dataIndex: '${prop}' },`;
+    }),
+  ];
+
+  const reactCode = [
+    `import { useRef, type FC } from 'react';`,
+    `import { ProTable, type ActionType, type ProColumns } from '@ant-design/pro-components';`,
+    `import { Button } from 'antd';`,
+    `import { ${orvalPageFn}, unwrapApi } from '@/api';`,
+    `import { AuthGuard } from '@/components/AuthGuard';`,
+    '',
+    `type ${pascalName}Record = Record<string, unknown> & { id: number };`,
+    '',
+    `const columns: ProColumns<${pascalName}Record>[] = [`,
+    ...reactColumns,
+    `];`,
+    '',
+    `// After mounting the backend route module, run \`pnpm --dir frontend-react gen:api\` to generate the Orval client`,
+    `const ${pascalName}View: FC = () => {`,
+    `  const actionRef = useRef<ActionType | undefined>(undefined);`,
+    '',
+    `  const openCreate = () => {`,
+    `    /* open modal */`,
+    `  };`,
+    '',
+    `  return (`,
+    `    <ProTable<${pascalName}Record>`,
+    `      actionRef={actionRef}`,
+    `      rowKey="id"`,
+    `      headerTitle="${table.tableComment || pascalName}管理"`,
+    `      columns={columns}`,
+    `      request={async (params) => {`,
+    `        const page = await unwrapApi(`,
+    `          ${orvalPageFn}({`,
+    `            pageNo: params.current ?? 1,`,
+    `            pageSize: params.pageSize ?? 10,`,
+    `          })`,
+    `        );`,
+    `        return { data: page.list, total: page.total, success: true };`,
+    `      }}`,
+    `      toolBarRender={() => [`,
+    `        <AuthGuard key="create" perm="${permPrefix}:create">`,
+    `          <Button type="primary" onClick={openCreate}>`,
+    `            新增`,
+    `          </Button>`,
+    `        </AuthGuard>,`,
+    `      ]}`,
+    `    />`,
+    `  );`,
+    `};`,
+    '',
+    `export default ${pascalName}View;`,
+  ].join('\n');
+
+  // 5. Menu & button permissions SQL
   const menuSql = [
     `-- Menu & button permissions for ${table.tableName} (${table.tableComment || pascalName})`,
     `WITH page_menu AS (`,
@@ -658,20 +718,21 @@ function generateArtifacts(table: EffectiveTableConfig, columns: EffectiveColumn
     `  ) AS v(name, perm, sort);`,
   ].join('\n');
 
-  // 5. Integration guide
+  // 6. Integration guide
   const readmeCode = [
     `# ${table.tableComment || pascalName} (${table.tableName}) Integration Checklist`,
     '',
     `1. Export \`./schema\` in \`backend/src/framework/database/schema.ts\`.`,
     `2. Register \`{ name: '${moduleName}.${routePrefix}', prefix: '/admin-api/${moduleName}/${routePrefix}', plugin: ${varName}Routes }\` in \`backend/src/framework/module-loader.ts\`.`,
     `3. Run \`pnpm --dir backend db:generate && pnpm db:migrate\` if creating a new table, then apply \`sql/${table.tableName}_menu.sql\`.`,
-    `4. Start backend and run \`pnpm --dir frontend gen:api && pnpm verify\`.`,
+    `4. Start backend and run \`pnpm --dir frontend gen:api && pnpm --dir frontend-react gen:api && pnpm verify\`.`,
   ].join('\n');
 
   return [
     { filename: `backend/src/modules/${moduleName}/${routePrefix}/schema.ts`, language: 'typescript', content: schemaCode },
     { filename: `backend/src/modules/${moduleName}/${routePrefix}/routes.ts`, language: 'typescript', content: routeCode },
     { filename: `frontend/src/views/${moduleName}/${routePrefix}/index.vue`, language: 'html', content: vueCode },
+    { filename: `frontend-react/src/views/${moduleName}/${routePrefix}/index.tsx`, language: 'typescript', content: reactCode },
     { filename: `sql/${table.tableName}_menu.sql`, language: 'sql', content: menuSql },
     { filename: `README.codegen.md`, language: 'markdown', content: readmeCode },
   ];

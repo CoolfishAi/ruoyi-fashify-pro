@@ -1,6 +1,6 @@
 ---
 name: add-crud-module
-description: Add a new full-stack CRUD module or resource in ruoyi-fastify-pro across Drizzle schema, Fastify routes, RBAC seed, Vitest tests, Vue view, and Playwright E2E.
+description: Add a new full-stack CRUD module or resource in ruoyi-fastify-pro across Drizzle schema, Fastify routes, RBAC seed, Vitest tests, Vue and React views, and Playwright E2E.
 ---
 
 # Add CRUD module
@@ -44,14 +44,25 @@ Follow this sequence when adding a new business module under `backend/src/module
 2. Cover happy-path CRUD, cross-tenant isolation (or non-platform-admin `403` rejection), validation failure (`400`), and duplicate conflict (`409`) when unique constraints exist.
 3. Clean up created records so repeated runs of `pnpm test:backend` pass cleanly.
 
-## 5. Build the frontend view
+## 5. Build the frontend views (Vue and React)
+
+`pnpm check:repo` requires every `type: 2` leaf in `SEED_MENUS` to exist in both `frontend/src/views/<component>.vue` and `frontend-react/src/views/<component>.tsx`.
+
+### Vue (`frontend/`)
 
 1. Start the backend on `127.0.0.1:3000`, regenerate typed OpenAPI clients with `pnpm --dir frontend gen:api`, and re-export the new tag module from `frontend/src/api/index.ts`.
 2. Create `frontend/src/views/<domain>/<module>/index.vue` matching the `component` path in `SEED_MENUS`.
 3. Call generated API functions from `@/api` via `unwrapApi(...)` (use `uploadMultipart` or `downloadBlob` from `frontend/src/utils/request.ts` only for binary/multipart endpoints), and reuse the shared hooks and components listed in `frontend/AGENTS.md`.
 4. Gate create, edit, and delete buttons with `v-hasPermi` from `frontend/src/directives/permission.ts`. Do not hardcode the route in `frontend/src/layout/index.vue`.
 
+### React (`frontend-react/`)
+
+1. Regenerate typed OpenAPI clients with `pnpm --dir frontend-react gen:api` and re-export the new tag module from `frontend-react/src/api/index.ts`.
+2. Create `frontend-react/src/views/<domain>/<module>/index.tsx` matching the `component` path in `SEED_MENUS`.
+3. Build listings with `ProTable` and call generated API functions from `@/api` via `unwrapApi(...)`, reusing primitives listed in `frontend-react/AGENTS.md`.
+4. Gate create, edit, and delete controls with `<AuthGuard perm="...">` from `frontend-react/src/components/AuthGuard.tsx`. Do not hardcode the route in `frontend-react/src/layout/index.tsx`.
+
 ## 6. Verify end to end
 
-1. Add a Playwright flow under `frontend/tests/e2e/` that cleans up its own test records.
-2. Run the full-stack checklist in `.agents/skills/verify-change/SKILL.md` (`pnpm verify` plus `pnpm test:e2e`).
+1. Add Playwright flows (cleaning up test records) and React unit tests as appropriate.
+2. Run the full-stack checklist in `.agents/skills/verify-change/SKILL.md` (`pnpm verify`, `pnpm test:react`, `pnpm test:e2e`, and `pnpm test:e2e:react`).

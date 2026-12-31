@@ -614,12 +614,20 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
     const postFiles = postPreview.json().data.files as Array<{ filename: string; content: string }>;
     const postRoutes = postFiles.find((f) => f.filename.endsWith('/routes.ts'))!.content;
     const postVue = postFiles.find((f) => f.filename.endsWith('/index.vue'))!.content;
+    const postReactFile = postFiles.find((f) => f.filename.endsWith('/index.tsx'));
+    expect(postReactFile).toBeDefined();
+    const postReact = postReactFile!.content;
     expect(postRoutes).not.toContain('requirePlatformAdmin');
     expect(postRoutes).not.toContain('toIso');
     expect(postVue).toContain('unwrapApi');
     expect(postVue).toContain('getAdminApiBizSysPostPage');
     expect(postVue).not.toContain('@/utils/request');
     expect(postVue).not.toContain('apiRequest');
+    expect(postReact).toContain('ProTable');
+    expect(postReact).toContain('unwrapApi');
+    expect(postReact).toContain('getAdminApiBizSysPostPage');
+    expect(postReact).not.toContain('@/utils/request');
+    expect(postReact).not.toContain('axios');
 
     const cfgPreview = await app.inject({
       method: 'GET',
@@ -1773,9 +1781,13 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
       });
       expect(previewRes.statusCode).toBe(200);
       const files = (previewRes.json().data as { files: Array<{ filename: string; content: string }> }).files;
-      expect(files.length).toBe(5);
+      expect(files.length).toBe(6);
       const vueFile = files.find((f) => f.filename === 'frontend/src/views/erp/post/index.vue')!;
       expect(vueFile).toBeDefined();
+      const reactFile = files.find((f) => f.filename === 'frontend-react/src/views/erp/post/index.tsx')!;
+      expect(reactFile).toBeDefined();
+      expect(reactFile.content).toContain('getAdminApiErpErpPostPage');
+      expect(reactFile.content).toContain('ProTable');
       expect(vueFile.content).toContain('getAdminApiErpErpPostPage');
       expect(vueFile.content).toContain('DictSelect');
       expect(vueFile.content).toContain('DictTag');

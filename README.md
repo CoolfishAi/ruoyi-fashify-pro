@@ -1,10 +1,10 @@
 # RuoYi-Fastify-Pro
 
-基于 Fastify 5、TypeScript、Drizzle ORM、PostgreSQL 16、Redis 7 与 Vue 3、Vite 6、Element Plus、Tailwind CSS 的多租户全栈后台管理系统。
+基于 Fastify 5、TypeScript、Drizzle ORM、PostgreSQL 16、Redis 7 的多租户全栈后台管理系统，内置双前端可选：**Vue 3 + Element Plus (`frontend/`)** 与 **React 19 + Ant Design v6 (`frontend-react/`)**。
 
 ## 文档入口
 
-- Agent 协作规则与工作流索引见 [AGENTS.md](./AGENTS.md)（后端规则见 [backend/AGENTS.md](./backend/AGENTS.md)，前端规则见 [frontend/AGENTS.md](./frontend/AGENTS.md)）。
+- Agent 协作规则与工作流索引见 [AGENTS.md](./AGENTS.md)（后端规则见 [backend/AGENTS.md](./backend/AGENTS.md)，Vue 前端规则见 [frontend/AGENTS.md](./frontend/AGENTS.md)，React 前端规则见 [frontend-react/AGENTS.md](./frontend-react/AGENTS.md)）。
 - 活架构与权限、数据表、缓存全景参考见 [docs/architecture.md](./docs/architecture.md)。
 
 ## 快速开始（本地开发）
@@ -23,6 +23,7 @@ PostgreSQL 映射宿主机 `127.0.0.1:5433`，Redis 7（需 >= 6.2 以支持 `GE
 pnpm install
 pnpm --dir backend install
 pnpm --dir frontend install
+pnpm --dir frontend-react install
 pnpm db:migrate
 pnpm db:seed
 ```
@@ -35,8 +36,11 @@ pnpm db:seed
 # 后端 (API: http://127.0.0.1:3000, Swagger: http://127.0.0.1:3000/docs)
 pnpm --dir backend dev
 
-# 前端 (http://127.0.0.1:5173)
-pnpm --dir frontend dev
+# Vue 前端 (http://127.0.0.1:5173)
+pnpm dev:vue
+
+# React 前端 (http://127.0.0.1:5174)
+pnpm dev:react
 ```
 
 务必通过 `pnpm --dir backend dev` 或 `pnpm --dir backend start` 以 `backend/` 为工作目录启动后端，避免在仓库根目录直接运行 `node` 漏加载 `backend/.env`。
@@ -45,7 +49,7 @@ pnpm --dir frontend dev
 
 ## 验证与自动化测试
 
-仓库根目录提供跨平台统一命令入口（保留两个子包的独立 lockfile 结构）：
+仓库根目录提供跨平台统一命令入口（保留三个子包的独立 lockfile 结构）：
 
 ```bash
 # 仓库结构、注册表与 AI 文档一致性检查
@@ -58,18 +62,24 @@ pnpm lint
 # 后端集成测试 (依赖 5433 PG 与 6379 Redis, 自动设置 NODE_ENV=test)
 pnpm test:backend
 
+# React 前端单元测试
+pnpm test:react
+
 # 全量本地验证 (check:repo + typecheck + lint + test:backend + build)
 pnpm verify
 
-# 前端 Playwright E2E 测试 (自动在 127.0.0.1:5179 启动 Vite, 需先确保后端 3000 端口运行)
+# 前端 Playwright E2E 测试 (需先确保后端 3000 端口运行)
 pnpm test:e2e
+pnpm test:e2e:react
 ```
 
 ## 生产部署与监控
 
 ```bash
-# 一键部署 (构建镜像、等待健康检查并执行 node dist/migrate.js)
+# 一键部署（默认 Vue；支持 FRONTEND=vue|react|both）
 bash deploy.sh
+FRONTEND=react bash deploy.sh
+FRONTEND=both bash deploy.sh   # Vue 占 :80，React 占 :${FRONTEND_REACT_PORT:-8080}
 
 # 启动 Prometheus (9090) 与 Grafana (3001) 监控栈
 docker compose -f docker-compose.monitor.yml up -d
