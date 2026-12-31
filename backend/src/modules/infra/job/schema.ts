@@ -30,5 +30,8 @@ export const infraJobLog = pgTable(
     endTime: timestamp('end_time', { withTimezone: true }).defaultNow().notNull(),
     ...baseColumns,
   },
-  (t) => [index('idx_infra_job_log_job').on(t.jobId, t.createTime)]
+  (t) => [
+    index('idx_infra_job_log_job').on(t.jobId, t.createTime),
+    index('idx_infra_job_log_create_time').on(t.createTime),
+  ]
 );

@@ -17,7 +17,10 @@ export const infraOperateLog = pgTable(
     detail: text('detail').default('').notNull(),
     ...tenantColumns,
   },
-  (t) => [index('idx_infra_oplog_tenant_time').on(t.tenantId, t.createTime)]
+  (t) => [
+    index('idx_infra_oplog_tenant_time').on(t.tenantId, t.createTime),
+    index('idx_infra_oplog_create_time').on(t.createTime),
+  ]
 );
 
 export const infraLoginLog = pgTable(
@@ -32,5 +35,8 @@ export const infraLoginLog = pgTable(
     userAgent: varchar('user_agent', { length: 512 }).default('').notNull(),
     ...tenantColumns,
   },
-  (t) => [index('idx_infra_loginlog_tenant_time').on(t.tenantId, t.createTime)]
+  (t) => [
+    index('idx_infra_loginlog_tenant_time').on(t.tenantId, t.createTime),
+    index('idx_infra_loginlog_create_time').on(t.createTime),
+  ]
 );

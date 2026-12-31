@@ -75,6 +75,10 @@ const SEED_MENUS = [
   { id: 232, parentId: 23, name: '任务修改', permission: 'infra:job:update', type: 3, sort: 2, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
   { id: 233, parentId: 23, name: '任务删除', permission: 'infra:job:delete', type: 3, sort: 3, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
   { id: 234, parentId: 23, name: '任务触发', permission: 'infra:job:trigger', type: 3, sort: 4, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
+  { id: 241, parentId: 24, name: '导入表配置', permission: 'infra:codegen:create', type: 3, sort: 1, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
+  { id: 242, parentId: 24, name: '修改表配置', permission: 'infra:codegen:update', type: 3, sort: 2, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
+  { id: 243, parentId: 24, name: '删除表配置', permission: 'infra:codegen:delete', type: 3, sort: 3, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
+  { id: 244, parentId: 24, name: '下载代码', permission: 'infra:codegen:download', type: 3, sort: 4, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
 ];
 
 async function seed() {

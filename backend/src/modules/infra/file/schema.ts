@@ -14,5 +14,8 @@ export const infraFile = pgTable(
     folder: varchar('folder', { length: 64 }).default('default').notNull(),
     ...tenantColumns,
   },
-  (t) => [index('idx_infra_file_tenant_folder').on(t.tenantId, t.folder)]
+  (t) => [
+    index('idx_infra_file_tenant_folder').on(t.tenantId, t.folder),
+    index('idx_infra_file_tenant_path').on(t.tenantId, t.path),
+  ]
 );

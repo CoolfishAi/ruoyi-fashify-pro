@@ -8,6 +8,20 @@
       "when": 1798688165090,
       "tag": "0000_fair_human_cannonball",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798699575279,
+      "tag": "0001_quiet_edwin_jarvis",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798707953947,
+      "tag": "0002_complete_tomas",
+      "breakpoints": true
     }
   ]
 }

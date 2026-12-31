@@ -11,3 +11,4 @@ export * from '@/modules/infra/config/schema';
 export * from '@/modules/infra/log/schema';
 export * from '@/modules/infra/file/schema';
 export * from '@/modules/infra/job/schema';
+export * from '@/modules/infra/codegen/schema';
