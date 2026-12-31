@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref, watch } from 'vue';
+import { type AppLocale, resolveInitialLocale, setI18nLocale } from '@/locales';
 
 export type ComponentSize = 'default' | 'small' | 'large';
 
@@ -18,6 +19,7 @@ export const useAppStore = defineStore('app', () => {
   const dark = ref(localStorage.getItem('app.dark') === 'true');
   const primaryColor = ref(localStorage.getItem('app.primaryColor') || '#2563eb');
   const size = ref<ComponentSize>((localStorage.getItem('app.size') as ComponentSize) || 'default');
+  const locale = ref<AppLocale>(resolveInitialLocale());
   const showTagsView = ref(localStorage.getItem('app.showTagsView') !== 'false');
   const settingsOpen = ref(false);
   const commandOpen = ref(false);
@@ -46,9 +48,18 @@ export const useAppStore = defineStore('app', () => {
     localStorage.setItem('app.size', v);
   });
 
+  watch(locale, (v) => {
+    localStorage.setItem('app.locale', v);
+    setI18nLocale(v);
+  });
+
   watch(showTagsView, (v) => {
     localStorage.setItem('app.showTagsView', String(v));
   });
+
+  function toggleLocale() {
+    locale.value = locale.value === 'zh-CN' ? 'en-US' : 'zh-CN';
+  }
 
   function toggleSidebar() {
     if (isMobile.value) {
@@ -65,6 +76,7 @@ export const useAppStore = defineStore('app', () => {
   }
 
   applyTheme();
+  setI18nLocale(locale.value);
 
   return {
     collapsed,
@@ -73,9 +85,11 @@ export const useAppStore = defineStore('app', () => {
     dark,
     primaryColor,
     size,
+    locale,
     showTagsView,
     settingsOpen,
     commandOpen,
+    toggleLocale,
     toggleSidebar,
     syncViewport,
     applyTheme,

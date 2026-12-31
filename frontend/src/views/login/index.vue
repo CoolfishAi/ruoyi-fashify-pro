@@ -1,43 +1,53 @@
 <template>
   <div class="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-100 via-blue-50 to-slate-200 dark:from-slate-950 dark:via-slate-900 dark:to-slate-950 p-4">
-    <div class="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200/80 dark:border-slate-800 p-8">
+    <div class="relative w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200/80 dark:border-slate-800 p-8">
+      <el-button
+        class="!absolute top-4 right-4"
+        text
+        size="small"
+        :aria-label="t('layout.switchLang')"
+        @click="appStore.toggleLocale"
+      >
+        {{ appStore.locale === 'zh-CN' ? 'English' : '中文' }}
+      </el-button>
+
       <div class="text-center mb-6">
         <div class="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-blue-600 text-white mb-3">
           <el-icon :size="24"><Platform /></el-icon>
         </div>
         <h1 class="text-2xl font-bold text-slate-800 dark:text-slate-100">RuoYi-Fastify-Pro</h1>
-        <p class="text-sm text-slate-500 mt-1">多租户企业级全栈管理后台</p>
+        <p class="text-sm text-slate-500 mt-1">{{ t('login.subtitle') }}</p>
       </div>
 
       <el-form ref="formRef" :model="form" :rules="rules" label-position="top" @submit.prevent="handleLogin">
-        <el-form-item label="选择租户" prop="tenantId">
-          <el-select v-model="form.tenantId" class="w-full" placeholder="请选择租户">
-            <el-option v-for="t in tenants" :key="t.id" :label="`${t.name} (#${t.id})`" :value="String(t.id)" />
+        <el-form-item :label="t('login.tenant')" prop="tenantId">
+          <el-select v-model="form.tenantId" class="w-full" :placeholder="t('login.tenantPlaceholder')">
+            <el-option v-for="item in tenants" :key="item.id" :label="`${item.name} (#${item.id})`" :value="String(item.id)" />
           </el-select>
         </el-form-item>
 
-        <el-form-item label="用户名" prop="username">
-          <el-input v-model="form.username" placeholder="请输入用户名" prefix-icon="User" autocomplete="username" />
+        <el-form-item :label="t('login.username')" prop="username">
+          <el-input v-model="form.username" :placeholder="t('login.usernamePlaceholder')" prefix-icon="User" autocomplete="username" />
         </el-form-item>
 
-        <el-form-item label="密码" prop="password">
+        <el-form-item :label="t('login.password')" prop="password">
           <el-input
             v-model="form.password"
             type="password"
             show-password
-            placeholder="请输入密码"
+            :placeholder="t('login.passwordPlaceholder')"
             prefix-icon="Lock"
             autocomplete="current-password"
             @keyup.enter="handleLogin"
           />
         </el-form-item>
 
-        <el-form-item v-if="captcha.enabled" label="图形验证码" prop="captchaCode">
+        <el-form-item v-if="captcha.enabled" :label="t('login.captcha')" prop="captchaCode">
           <div class="flex items-center gap-2 w-full">
-            <el-input v-model="form.captchaCode" placeholder="输入计算结果" @keyup.enter="handleLogin" />
+            <el-input v-model="form.captchaCode" :placeholder="t('login.captchaPlaceholder')" @keyup.enter="handleLogin" />
             <div
               class="shrink-0 h-[38px] rounded border border-slate-200 dark:border-slate-700 cursor-pointer overflow-hidden"
-              title="点击刷新验证码"
+              :title="t('login.captchaRefreshTitle')"
               @click="loadCaptcha"
               v-html="captcha.svg"
             />
@@ -45,14 +55,14 @@
         </el-form-item>
 
         <div class="flex items-center justify-between mb-4">
-          <el-checkbox v-model="form.rememberMe">记住用户名</el-checkbox>
+          <el-checkbox v-model="form.rememberMe">{{ t('login.rememberMe') }}</el-checkbox>
           <el-button v-if="isDev" type="primary" link size="small" @click="fillDevAccount">
-            填入演示账号
+            {{ t('login.fillDemo') }}
           </el-button>
         </div>
 
         <el-button type="primary" native-type="submit" :loading="loading" class="w-full" size="large">
-          登 录
+          {{ t('login.submit') }}
         </el-button>
       </el-form>
     </div>
@@ -60,16 +70,19 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
 import {
   getAdminApiSystemAuthCaptcha,
+  getAdminApiSystemTenantGetIdByDomain,
   getAdminApiSystemTenantSimpleList,
   postAdminApiSystemAuthLogin,
   unwrapApi,
 } from '@/api';
 import { registerDynamicRoutes } from '@/router';
+import { useAppStore } from '@/store/modules/app';
 import { useAuthStore } from '@/store/modules/auth';
 import { usePermissionStore } from '@/store/modules/permission';
 
@@ -79,8 +92,10 @@ interface TenantOption {
 }
 
 const isDev = import.meta.env.DEV;
+const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
+const appStore = useAppStore();
 const authStore = useAuthStore();
 const permissionStore = usePermissionStore();
 
@@ -97,15 +112,15 @@ const form = reactive({
   rememberMe: Boolean(localStorage.getItem('remember.username')),
 });
 
-const rules: FormRules = {
-  tenantId: [{ required: true, message: '请选择租户', trigger: 'change' }],
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+const rules = computed<FormRules>(() => ({
+  tenantId: [{ required: true, message: t('login.ruleTenant'), trigger: 'change' }],
+  username: [{ required: true, message: t('login.ruleUsername'), trigger: 'blur' }],
+  password: [{ required: true, message: t('login.rulePassword'), trigger: 'blur' }],
   captchaCode: [
     {
       validator: (_rule, val, cb) => {
         if (captcha.enabled && !String(val || '').trim()) {
-          cb(new Error('请输入验证码'));
+          cb(new Error(t('login.ruleCaptcha')));
         } else {
           cb();
         }
@@ -113,7 +128,7 @@ const rules: FormRules = {
       trigger: 'blur',
     },
   ],
-};
+}));
 
 function fillDevAccount() {
   form.tenantId = '1';
@@ -127,6 +142,20 @@ async function loadTenants() {
     if (list.length > 0) tenants.value = list;
   } catch {
     // fallback default tenant 1
+  }
+}
+
+async function detectTenantByDomain() {
+  if (localStorage.getItem('tenantId')) return;
+  const host = window.location.hostname;
+  if (!host || /^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return;
+  try {
+    const res = await unwrapApi(getAdminApiSystemTenantGetIdByDomain({ domain: host }));
+    if (res.id) {
+      form.tenantId = String(res.id);
+    }
+  } catch {
+    // domain not mapped to a specific tenant
   }
 }
 
@@ -171,7 +200,7 @@ async function handleLogin() {
     const permInfo = await permissionStore.fetchPermissionInfo();
     registerDynamicRoutes(permInfo.menus);
 
-    ElMessage.success('登录成功');
+    ElMessage.success(t('login.success'));
     const redirect = typeof route.query.redirect === 'string' && route.query.redirect.startsWith('/')
       ? route.query.redirect
       : '/dashboard';
@@ -185,6 +214,7 @@ async function handleLogin() {
 
 onMounted(() => {
   void loadTenants();
+  void detectTenantByDomain();
   void loadCaptcha();
 });
 </script>

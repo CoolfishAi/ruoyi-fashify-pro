@@ -1,5 +1,5 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { requestContext } from '@/framework/context/request-context';
+import { requestContext, tLocale } from '@/framework/context/request-context';
 import { BizError } from '@/framework/response/error-handler';
 import {
   type AuthUserContext,
@@ -44,20 +44,20 @@ export async function authenticate(request: FastifyRequest, _reply: FastifyReply
   try {
     payload = await request.jwtVerify<JwtAccessPayload>();
   } catch {
-    throw new BizError(401, '未登录或登录已过期', 401);
+    throw new BizError(401, tLocale('未登录或登录已过期', 'Unauthorized or session expired'), 401);
   }
 
   if (payload.tokenType !== 'access' || !payload.jti) {
-    throw new BizError(401, '无效的访问令牌', 401);
+    throw new BizError(401, tLocale('无效的访问令牌', 'Invalid access token'), 401);
   }
 
   if (await isTokenBlacklisted(request.server.redis, payload.jti)) {
-    throw new BizError(401, '登录状态已失效，请重新登录', 401);
+    throw new BizError(401, tLocale('登录状态已失效，请重新登录', 'Session revoked, please sign in again'), 401);
   }
 
   const authUser = await loadUserAuthContext(request.server.redis, payload.tenantId, payload.userId);
   if (!authUser) {
-    throw new BizError(401, '账号或租户已禁用或过期', 401);
+    throw new BizError(401, tLocale('账号或租户已禁用或过期', 'Account or tenant disabled or expired'), 401);
   }
 
   request.authUser = authUser;
@@ -78,7 +78,7 @@ export function requirePermission(permission: string) {
     await authenticate(request, reply);
     const authUser = request.authUser;
     if (!authUser) {
-      throw new BizError(401, '未登录或登录已过期', 401);
+      throw new BizError(401, tLocale('未登录或登录已过期', 'Unauthorized or session expired'), 401);
     }
     if (
       authUser.isPlatformAdmin ||
@@ -87,7 +87,7 @@ export function requirePermission(permission: string) {
     ) {
       return;
     }
-    throw new BizError(403, `缺少权限: ${permission}`, 403);
+    throw new BizError(403, tLocale(`缺少权限: ${permission}`, `Missing permission: ${permission}`), 403);
   };
 }
 
@@ -95,7 +95,7 @@ export function requirePlatformAdmin() {
   return async (request: FastifyRequest, reply: FastifyReply) => {
     await authenticate(request, reply);
     if (!request.authUser?.isPlatformAdmin) {
-      throw new BizError(403, '仅平台管理员可执行该操作', 403);
+      throw new BizError(403, tLocale('仅平台管理员可执行该操作', 'Platform administrator privileges required'), 403);
     }
   };
 }
