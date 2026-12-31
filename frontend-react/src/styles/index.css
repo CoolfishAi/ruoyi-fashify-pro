@@ -29,12 +29,13 @@ html.dark {
 
 /* ProLayout adjustments for light/dark themes */
 .ant-pro-layout .ant-pro-layout-content {
-  padding: 16px;
+  padding: 0;
 }
 
 html.dark .ant-pro-layout .ant-layout-header,
 html.dark .ant-pro-layout .ant-pro-global-header {
   background-color: #0f172a;
+  border-bottom: 1px solid #1e293b;
 }
 
 ::-webkit-scrollbar {

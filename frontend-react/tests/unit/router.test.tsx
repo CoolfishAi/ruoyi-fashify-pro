@@ -1,0 +1,259 @@
+import type { ReactNode } from 'react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+
+vi.mock('@ant-design/pro-components', () => ({
+  ProLayout: ({ children }: { children?: ReactNode }) => (
+    <div data-testid="pro-layout">{children}</div>
+  ),
+}));
+
+const apiMocks = vi.hoisted(() => ({
+  getAdminApiSystemAuthGetPermissionInfo: vi.fn(),
+  getAdminApiSystemAuthCaptcha: vi.fn(),
+  getAdminApiSystemTenantSimpleList: vi.fn(),
+  postAdminApiSystemAuthLogin: vi.fn(),
+  postAdminApiSystemAuthLogout: vi.fn(),
+  getAdminApiSystemNotifyMyList: vi.fn(),
+  getAdminApiSystemNotifyUnreadCount: vi.fn(),
+  postAdminApiSystemNotifySseTicket: vi.fn(),
+  putAdminApiSystemNotifyMarkRead: vi.fn(),
+  putAdminApiSystemNotifyMarkAllRead: vi.fn(),
+  getAdminApiInfraMonitorOverview: vi.fn(),
+  getAdminApiSystemUserProfile: vi.fn(),
+  putAdminApiSystemUserProfile: vi.fn(),
+  putAdminApiSystemUserProfilePassword: vi.fn(),
+}));
+
+vi.mock('@/api', () => ({
+  ...apiMocks,
+  unwrapApi: async <T,>(promise: Promise<{ data: T | null }>): Promise<T> => {
+    const res = await promise;
+    if (res.data === null || res.data === undefined) {
+      throw new Error('接口返回空数据');
+    }
+    return res.data;
+  },
+}));
+
+import { AppRoutes } from '@/router';
+import { useAuthStore } from '@/store/auth';
+import { useNotifyStore } from '@/store/notify';
+import { usePermissionStore } from '@/store/permission';
+import { useTagsViewStore } from '@/store/tagsView';
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+}
+
+describe('Task 4 router guards', () => {
+  beforeAll(() => {
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: false,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    if (typeof globalThis.ResizeObserver === 'undefined') {
+      class MockResizeObserver {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+      vi.stubGlobal('ResizeObserver', MockResizeObserver);
+    }
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    useAuthStore.getState().clearLocalState();
+    usePermissionStore.getState().reset();
+    useTagsViewStore.getState().reset();
+    useNotifyStore.getState().reset();
+
+    apiMocks.getAdminApiSystemTenantSimpleList.mockResolvedValue({
+      data: [{ id: 1, name: '默认租户' }],
+    });
+    apiMocks.getAdminApiSystemAuthCaptcha.mockResolvedValue({
+      data: { enabled: false, captchaId: '', svg: '' },
+    });
+    apiMocks.getAdminApiSystemNotifyMyList.mockResolvedValue({
+      data: { list: [], total: 0 },
+    });
+    apiMocks.getAdminApiSystemNotifyUnreadCount.mockResolvedValue({ data: 0 });
+    apiMocks.postAdminApiSystemNotifySseTicket.mockRejectedValue(new Error('disabled in test'));
+    apiMocks.getAdminApiInfraMonitorOverview.mockResolvedValue({
+      data: {
+        counts: { users: 1, roles: 1, tenants: 1, configs: 1, files: 0, jobs: 0, onlineUsers: 1 },
+        recentLogs: [],
+        trend: [],
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('redirects unauthenticated visit to /login?redirect=<encodedFullPath>', async () => {
+    render(
+      <MemoryRouter initialEntries={['/infra/monitor?tab=1']}>
+        <AppRoutes />
+        <LocationProbe />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe(
+        '/login?redirect=%2Finfra%2Fmonitor%3Ftab%3D1'
+      );
+    });
+    expect(screen.getByText('RuoYi-Fastify-Pro')).toBeTruthy();
+  });
+
+  it('fetches permission info once while loaded=false and shows spinner instead of 404', async () => {
+    localStorage.setItem('accessToken', 'valid-token');
+    useAuthStore.getState().setTokens({
+      accessToken: 'valid-token',
+      refreshToken: 'valid-refresh',
+      expiresTime: Date.now() + 60_000,
+    });
+
+    const deferred = createDeferred<{
+      data: {
+        user: {
+          id: number;
+          username: string;
+          nickname: string;
+          avatar: string;
+          deptId: number;
+          tenantId: number;
+          isPlatformAdmin: boolean;
+        };
+        roles: string[];
+        permissions: string[];
+        menus: Array<{
+          id: number;
+          name: string;
+          permission: string;
+          type: number;
+          path: string;
+          component: string;
+        }>;
+      };
+    }>();
+    apiMocks.getAdminApiSystemAuthGetPermissionInfo.mockReturnValue(deferred.promise);
+
+    const { container } = render(
+      <MemoryRouter initialEntries={['/infra/monitor?tab=1']}>
+        <AppRoutes />
+        <LocationProbe />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(apiMocks.getAdminApiSystemAuthGetPermissionInfo).toHaveBeenCalledTimes(1);
+    });
+    expect(container.querySelector('.ant-spin')).not.toBeNull();
+    expect(screen.queryByText('页面不存在')).toBeNull();
+    expect(screen.getByTestId('location').textContent).toBe('/infra/monitor?tab=1');
+
+    // Cleanly resolve deferred request to avoid dangling async updates
+    deferred.resolve({
+      data: {
+        user: {
+          id: 1,
+          username: 'admin',
+          nickname: '超级管理员',
+          avatar: '',
+          deptId: 1,
+          tenantId: 1,
+          isPlatformAdmin: true,
+        },
+        roles: ['super_admin'],
+        permissions: ['*:*:*'],
+        menus: [
+          {
+            id: 10,
+            name: '系统监控',
+            permission: 'infra:monitor:query',
+            type: 2,
+            path: '/infra/monitor',
+            component: 'infra/monitor/index',
+          },
+        ],
+      },
+    });
+
+    await waitFor(() => {
+      expect(usePermissionStore.getState().loaded).toBe(true);
+    });
+  });
+
+  it('redirects authenticated visit with missing menu permission to /403', async () => {
+    localStorage.setItem('accessToken', 'valid-token');
+    useAuthStore.getState().setTokens({
+      accessToken: 'valid-token',
+      refreshToken: 'valid-refresh',
+      expiresTime: Date.now() + 60_000,
+    });
+    useAuthStore.getState().setUser({
+      id: 2,
+      username: 'viewer',
+      nickname: '普通用户',
+      avatar: '',
+      deptId: 1,
+      tenantId: 1,
+      isPlatformAdmin: false,
+    });
+    usePermissionStore.setState({
+      loaded: true,
+      roles: ['viewer'],
+      permissions: ['system:user:query'],
+      menus: [
+        {
+          id: 10,
+          name: '系统监控',
+          permission: 'infra:monitor:query',
+          type: 2,
+          path: '/infra/monitor',
+          component: 'infra/monitor/index',
+        },
+      ],
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/infra/monitor']}>
+        <AppRoutes />
+        <LocationProbe />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe('/403');
+    });
+    expect(screen.getByText('无权访问当前页面')).toBeTruthy();
+  });
+});
