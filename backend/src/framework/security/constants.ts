@@ -26,6 +26,7 @@ export const redisKeys = {
   captcha: (id: string) => `ruoyi:captcha:${id}`,
   sseTicket: (ticket: string) => `ruoyi:sse_ticket:${ticket}`,
   jobLock: (jobId: number) => `ruoyi:job_lock:${jobId}`,
+  jobTick: (jobId: number, tickSec: number) => `ruoyi:job_tick:${jobId}:${tickSec}`,
   jobSyncChannel: () => 'ruoyi:channel:job_sync',
   notifyChannel: () => 'ruoyi:channel:notify',
 } as const;

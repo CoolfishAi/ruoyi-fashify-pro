@@ -147,6 +147,9 @@ class JobScheduler {
 
     const task = new Cron(job.cronExpression, async () => {
       if (!this.redis) return;
+      const tickSec = Math.floor(Date.now() / 1000);
+      const tickClaimed = await this.redis.set(redisKeys.jobTick(job.id, tickSec), '1', 'EX', 10, 'NX');
+      if (!tickClaimed) return;
       await this.executeOnce(job.id, this.redis);
     });
     this.timers.set(job.id, task);

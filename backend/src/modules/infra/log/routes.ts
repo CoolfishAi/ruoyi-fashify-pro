@@ -100,11 +100,12 @@ export const logRoutes: FastifyPluginAsyncZod = async (app) => {
         querystring: z.object({
           module: z.string().optional(),
           username: z.string().optional(),
+          method: z.string().optional(),
         }),
       },
     },
     async (request, reply) => {
-      const { module, username } = request.query;
+      const { module, username, method } = request.query;
       const rows = await db
         .select()
         .from(infraOperateLog)
@@ -112,7 +113,8 @@ export const logRoutes: FastifyPluginAsyncZod = async (app) => {
           tenantWhere(
             infraOperateLog,
             module ? ilike(infraOperateLog.module, `%${escapeLike(module)}%`) : undefined,
-            username ? ilike(infraOperateLog.username, `%${escapeLike(username)}%`) : undefined
+            username ? ilike(infraOperateLog.username, `%${escapeLike(username)}%`) : undefined,
+            method ? eq(infraOperateLog.method, method) : undefined
           )
         )
         .orderBy(desc(infraOperateLog.id))

@@ -8,4 +8,5 @@
 export type GetAdminApiInfraLogExportParams = {
   module?: string;
   username?: string;
+  method?: string;
 };
