@@ -346,4 +346,11 @@ checkDrizzleJournal();
 checkDocsAndSkills();
 
 if (failures.length > 0) {
-  console
+  console.error(`check:repo failed with ${failures.length} issue(s):`);
+  for (const item of failures) {
+    console.error(`  - ${item}`);
+  }
+  process.exit(1);
+}
+
+console.log('check:repo passed: schemas, module-loader, seed sequences, drizzle journal, and AI docs/skills are in sync.');
