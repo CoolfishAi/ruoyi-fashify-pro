@@ -112,10 +112,155 @@ function toMenuSelectTree(nodes: MenuRow[]): MenuTreeSelectNode[] {
   }));
 }
 
-export default function SystemMenuPage() {
+interface MenuFormContentProps {
+  initialValues: MenuFormValues;
+  parentTreeOptions: MenuTreeSelectNode[];
+  submitting: boolean;
+  onCancel: () => void;
+  onSubmit: (values: MenuFormValues) => Promise<void>;
+}
+
+function MenuFormContent({
+  initialValues,
+  parentTreeOptions,
+  submitting,
+  onCancel,
+  onSubmit,
+}: MenuFormContentProps) {
   const [form] = Form.useForm<MenuFormValues>();
   const watchedType = Form.useWatch('type', form);
+  const currentType = watchedType ?? initialValues.type;
 
+  return (
+    <Form<MenuFormValues>
+      form={form}
+      labelCol={{ span: 5 }}
+      wrapperCol={{ span: 19 }}
+      initialValues={initialValues}
+      preserve={false}
+      onFinish={(values) => void onSubmit(values)}
+      className="mt-4"
+    >
+      <Form.Item label="上级菜单" name="parentId">
+        <TreeSelect
+          treeData={parentTreeOptions}
+          treeDefaultExpandAll
+          style={{ width: '100%' }}
+        />
+      </Form.Item>
+      <Form.Item label="菜单类型" name="type">
+        <Radio.Group
+          options={[
+            { label: '目录', value: 1 },
+            { label: '菜单', value: 2 },
+            { label: '按钮', value: 3 },
+          ]}
+        />
+      </Form.Item>
+      <Form.Item
+        label="名称"
+        name="name"
+        rules={[{ required: true, message: '请输入菜单名称' }]}
+      >
+        <Input />
+      </Form.Item>
+      {currentType !== 3 ? (
+        <Form.Item label="图标" name="icon">
+          <IconPicker />
+        </Form.Item>
+      ) : null}
+      {currentType !== 3 ? (
+        <Form.Item
+          label="路由地址"
+          name="path"
+          rules={[
+            ({ getFieldValue }) => ({
+              validator(_, value) {
+                if (getFieldValue('type') !== 3 && !String(value || '').trim()) {
+                  return Promise.reject(new Error('目录或菜单必须填写路由地址'));
+                }
+                return Promise.resolve();
+              },
+            }),
+          ]}
+        >
+          <Input placeholder="如 /system/user" />
+        </Form.Item>
+      ) : null}
+      {currentType === 2 ? (
+        <Form.Item label="组件路径" name="component">
+          <Input placeholder="如 system/user/index" />
+        </Form.Item>
+      ) : null}
+      {currentType !== 1 ? (
+        <Form.Item label="权限标识" name="permission">
+          <Input placeholder="如 system:user:create" />
+        </Form.Item>
+      ) : null}
+      <Row gutter={16}>
+        <Col span={12}>
+          <Form.Item
+            label="排序"
+            name="sort"
+            labelCol={{ flex: '76px' }}
+            wrapperCol={{ flex: '1' }}
+          >
+            <InputNumber min={0} style={{ width: '100%' }} />
+          </Form.Item>
+        </Col>
+        <Col span={12}>
+          <Form.Item
+            label="状态"
+            name="status"
+            labelCol={{ flex: '76px' }}
+            wrapperCol={{ flex: '1' }}
+          >
+            <Radio.Group
+              options={[
+                { label: '正常', value: 0 },
+                { label: '停用', value: 1 },
+              ]}
+            />
+          </Form.Item>
+        </Col>
+        {currentType !== 3 ? (
+          <Col span={12}>
+            <Form.Item
+              label="侧栏可见"
+              name="visible"
+              valuePropName="checked"
+              labelCol={{ flex: '76px' }}
+              wrapperCol={{ flex: '1' }}
+            >
+              <Switch />
+            </Form.Item>
+          </Col>
+        ) : null}
+        {currentType === 2 ? (
+          <Col span={12}>
+            <Form.Item
+              label="页面缓存"
+              name="keepAlive"
+              valuePropName="checked"
+              labelCol={{ flex: '76px' }}
+              wrapperCol={{ flex: '1' }}
+            >
+              <Switch />
+            </Form.Item>
+          </Col>
+        ) : null}
+      </Row>
+      <div className="flex justify-end gap-2 mt-6">
+        <Button onClick={onCancel}>取消</Button>
+        <Button type="primary" htmlType="submit" loading={submitting}>
+          保存
+        </Button>
+      </div>
+    </Form>
+  );
+}
+
+export default function SystemMenuPage() {
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [searchName, setSearchName] = useState('');
@@ -126,8 +271,6 @@ export default function SystemMenuPage() {
   const [dialogKey, setDialogKey] = useState(0);
   const [editingId, setEditingId] = useState<number>(0);
   const [modalInitialValues, setModalInitialValues] = useState<MenuFormValues>(INITIAL_MENU_FORM);
-
-  const currentType = watchedType ?? modalInitialValues.type;
 
   const fetchList = useCallback(async (nameFilter?: string) => {
     setLoading(true);
@@ -207,13 +350,7 @@ export default function SystemMenuPage() {
     setEditingId(0);
   };
 
-  const handleSubmit = async () => {
-    let values: MenuFormValues;
-    try {
-      values = await form.validateFields();
-    } catch {
-      return;
-    }
+  const handleSubmit = async (values: MenuFormValues) => {
     const payload: MenuFormValues = {
       ...modalInitialValues,
       ...values,
@@ -389,132 +526,18 @@ export default function SystemMenuPage() {
         open={dialogOpen}
         title={editingId ? '编辑菜单' : '新增菜单'}
         width={560}
-        okText="保存"
-        cancelText="取消"
-        confirmLoading={submitting}
+        footer={null}
         destroyOnHidden
         onCancel={closeDialog}
-        onOk={() => void handleSubmit()}
       >
-        <Form<MenuFormValues>
+        <MenuFormContent
           key={dialogKey}
-          form={form}
-          labelCol={{ span: 5 }}
-          wrapperCol={{ span: 19 }}
           initialValues={modalInitialValues}
-          preserve={false}
-          className="mt-4"
-        >
-          <Form.Item label="上级菜单" name="parentId">
-            <TreeSelect
-              treeData={parentTreeOptions}
-              treeDefaultExpandAll
-              style={{ width: '100%' }}
-            />
-          </Form.Item>
-          <Form.Item label="菜单类型" name="type">
-            <Radio.Group
-              options={[
-                { label: '目录', value: 1 },
-                { label: '菜单', value: 2 },
-                { label: '按钮', value: 3 },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item
-            label="名称"
-            name="name"
-            rules={[{ required: true, message: '请输入菜单名称' }]}
-          >
-            <Input />
-          </Form.Item>
-          {currentType !== 3 ? (
-            <Form.Item label="图标" name="icon">
-              <IconPicker />
-            </Form.Item>
-          ) : null}
-          {currentType !== 3 ? (
-            <Form.Item
-              label="路由地址"
-              name="path"
-              rules={[
-                ({ getFieldValue }) => ({
-                  validator(_, value) {
-                    if (getFieldValue('type') !== 3 && !String(value || '').trim()) {
-                      return Promise.reject(new Error('目录或菜单必须填写路由地址'));
-                    }
-                    return Promise.resolve();
-                  },
-                }),
-              ]}
-            >
-              <Input placeholder="如 /system/user" />
-            </Form.Item>
-          ) : null}
-          {currentType === 2 ? (
-            <Form.Item label="组件路径" name="component">
-              <Input placeholder="如 system/user/index" />
-            </Form.Item>
-          ) : null}
-          {currentType !== 1 ? (
-            <Form.Item label="权限标识" name="permission">
-              <Input placeholder="如 system:user:create" />
-            </Form.Item>
-          ) : null}
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item
-                label="排序"
-                name="sort"
-                labelCol={{ flex: '76px' }}
-                wrapperCol={{ flex: '1' }}
-              >
-                <InputNumber min={0} style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item
-                label="状态"
-                name="status"
-                labelCol={{ flex: '76px' }}
-                wrapperCol={{ flex: '1' }}
-              >
-                <Radio.Group
-                  options={[
-                    { label: '正常', value: 0 },
-                    { label: '停用', value: 1 },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-            {currentType !== 3 ? (
-              <Col span={12}>
-                <Form.Item
-                  label="侧栏可见"
-                  name="visible"
-                  valuePropName="checked"
-                  labelCol={{ flex: '76px' }}
-                  wrapperCol={{ flex: '1' }}
-                >
-                  <Switch />
-                </Form.Item>
-              </Col>
-            ) : null}
-            {currentType === 2 ? (
-              <Col span={12}>
-                <Form.Item
-                  label="页面缓存"
-                  name="keepAlive"
-                  valuePropName="checked"
-                  labelCol={{ flex: '76px' }}
-                  wrapperCol={{ flex: '1' }}
-                >
-                  <Switch />
-                </Form.Item>
-              </Col>
-            ) : null}
-          </Row>
-        </Form>
+          parentTreeOptions={parentTreeOptions}
+          submitting={submitting}
+          onCancel={closeDialog}
+          onSubmit={handleSubmit}
+        />
       </Modal>
     </Card>
   );

@@ -159,11 +159,201 @@ function toDeptSelectData(nodes: DeptNode[]): DeptTreeSelectNode[] {
   }));
 }
 
+interface UserFormContentProps {
+  initialValues: UserFormValues;
+  isEdit: boolean;
+  submitting: boolean;
+  deptSelectData: DeptTreeSelectNode[];
+  roleOptions: SimpleOption[];
+  postOptions: SimpleOption[];
+  onCancel: () => void;
+  onSubmit: (values: UserFormValues) => Promise<void>;
+}
+
+function UserFormContent({
+  initialValues,
+  isEdit,
+  submitting,
+  deptSelectData,
+  roleOptions,
+  postOptions,
+  onCancel,
+  onSubmit,
+}: UserFormContentProps) {
+  const [userForm] = Form.useForm<UserFormValues>();
+
+  return (
+    <Form<UserFormValues>
+      form={userForm}
+      labelCol={{ flex: '76px' }}
+      wrapperCol={{ flex: '1' }}
+      initialValues={initialValues}
+      onFinish={(values) => void onSubmit(values)}
+      className="mt-4"
+    >
+      <Row gutter={16}>
+        <Col xs={24} sm={12}>
+          <Form.Item
+            label="用户名"
+            name="username"
+            labelCol={{ flex: '76px' }}
+            wrapperCol={{ flex: '1' }}
+            rules={[
+              { required: true, message: '请输入用户名' },
+              { min: 2, message: '用户名至少 2 个字符' },
+            ]}
+          >
+            <Input disabled={isEdit} />
+          </Form.Item>
+        </Col>
+        <Col xs={24} sm={12}>
+          <Form.Item
+            label="昵称"
+            name="nickname"
+            labelCol={{ flex: '76px' }}
+            wrapperCol={{ flex: '1' }}
+            rules={[{ required: true, message: '请输入昵称' }]}
+          >
+            <Input />
+          </Form.Item>
+        </Col>
+        {!isEdit ? (
+          <Col xs={24} sm={12}>
+            <Form.Item
+              label="初始密码"
+              name="password"
+              labelCol={{ flex: '76px' }}
+              wrapperCol={{ flex: '1' }}
+              rules={[
+                { required: true, message: '请输入初始密码' },
+                { min: 6, message: '初始密码至少 6 位' },
+              ]}
+            >
+              <Input.Password autoComplete="new-password" />
+            </Form.Item>
+          </Col>
+        ) : null}
+        <Col xs={24} sm={12}>
+          <Form.Item
+            label="归属部门"
+            name="deptId"
+            labelCol={{ flex: '76px' }}
+            wrapperCol={{ flex: '1' }}
+            rules={[{ required: true, message: '请选择部门' }]}
+          >
+            <TreeSelect
+              treeData={deptSelectData}
+              treeDefaultExpandAll
+              placeholder="请选择部门"
+              style={{ width: '100%' }}
+            />
+          </Form.Item>
+        </Col>
+        <Col xs={24} sm={12}>
+          <Form.Item
+            label="手机号"
+            name="mobile"
+            labelCol={{ flex: '76px' }}
+            wrapperCol={{ flex: '1' }}
+          >
+            <Input />
+          </Form.Item>
+        </Col>
+        <Col xs={24} sm={12}>
+          <Form.Item
+            label="邮箱"
+            name="email"
+            labelCol={{ flex: '76px' }}
+            wrapperCol={{ flex: '1' }}
+          >
+            <Input />
+          </Form.Item>
+        </Col>
+      </Row>
+
+      <Form.Item label="角色" name="roleIds">
+        <Select
+          mode="multiple"
+          placeholder="请选择角色"
+          options={roleOptions.map((r) => ({ label: r.name, value: r.id }))}
+        />
+      </Form.Item>
+
+      <Form.Item label="岗位" name="postIds">
+        <Select
+          mode="multiple"
+          placeholder="请选择岗位"
+          options={postOptions.map((p) => ({ label: p.name, value: p.id }))}
+        />
+      </Form.Item>
+
+      <Form.Item label="状态" name="status">
+        <Radio.Group
+          options={[
+            { label: '正常', value: 0 },
+            { label: '停用', value: 1 },
+          ]}
+        />
+      </Form.Item>
+
+      <div className="flex justify-end gap-2 mt-6">
+        <Button onClick={onCancel}>取消</Button>
+        <Button type="primary" htmlType="submit" loading={submitting}>
+          保存
+        </Button>
+      </div>
+    </Form>
+  );
+}
+
+interface ResetPwdFormContentProps {
+  username: string;
+  submitting: boolean;
+  onCancel: () => void;
+  onSubmit: (values: { password: string }) => Promise<void>;
+}
+
+function ResetPwdFormContent({
+  username,
+  submitting,
+  onCancel,
+  onSubmit,
+}: ResetPwdFormContentProps) {
+  const [pwdForm] = Form.useForm<{ password: string }>();
+
+  return (
+    <>
+      <p className="text-sm text-slate-600 dark:text-slate-300 mt-2 mb-4">
+        为用户 &quot;{username}&quot; 设置新密码（至少6位）
+      </p>
+      <Form<{ password: string }>
+        form={pwdForm}
+        onFinish={(values) => void onSubmit(values)}
+      >
+        <Form.Item
+          label="新密码"
+          name="password"
+          rules={[
+            { required: true, message: '请输入新密码' },
+            { min: 6, message: '密码长度至少 6 位' },
+          ]}
+        >
+          <Input.Password placeholder="请输入至少 6 位新密码" autoComplete="new-password" />
+        </Form.Item>
+        <div className="flex justify-end gap-2 mt-6">
+          <Button onClick={onCancel}>取消</Button>
+          <Button type="primary" htmlType="submit" loading={submitting}>
+            保存
+          </Button>
+        </div>
+      </Form>
+    </>
+  );
+}
+
 export default function SystemUserPage() {
   const actionRef = useRef<ActionType | undefined>(undefined);
   const searchFormRef = useRef<ProFormInstance | undefined>(undefined);
-  const [userForm] = Form.useForm<UserFormValues>();
-  const [pwdForm] = Form.useForm<{ password: string }>();
 
   usePermissionStore((state) => state.permissions);
   usePermissionStore((state) => state.roles);
@@ -184,6 +374,7 @@ export default function SystemUserPage() {
   const [submitting, setSubmitting] = useState(false);
 
   const [pwdOpen, setPwdOpen] = useState(false);
+  const [pwdKey, setPwdKey] = useState(0);
   const [pwdUser, setPwdUser] = useState<UserItem | null>(null);
   const [pwdSubmitting, setPwdSubmitting] = useState(false);
 
@@ -262,13 +453,7 @@ export default function SystemUserPage() {
     setEditingId(0);
   };
 
-  const handleSubmit = async () => {
-    let values: UserFormValues;
-    try {
-      values = await userForm.validateFields();
-    } catch {
-      return;
-    }
+  const handleSubmit = async (values: UserFormValues) => {
     const deptId = values.deptId;
     if (!deptId) return;
 
@@ -328,17 +513,12 @@ export default function SystemUserPage() {
 
   const openResetPwd = useCallback((row: UserItem) => {
     setPwdUser(row);
+    setPwdKey((k) => k + 1);
     setPwdOpen(true);
   }, []);
 
-  const handleSubmitResetPwd = async () => {
+  const handleSubmitResetPwd = async (values: { password: string }) => {
     if (!pwdUser) return;
-    let values: { password: string };
-    try {
-      values = await pwdForm.validateFields();
-    } catch {
-      return;
-    }
     setPwdSubmitting(true);
     try {
       await unwrapApi(putAdminApiSystemUserUpdatePassword({ id: pwdUser.id, password: values.password }));
@@ -614,158 +794,44 @@ export default function SystemUserPage() {
         open={dialogOpen}
         title={editingId ? '编辑用户' : '新增用户'}
         width={560}
-        okText="保存"
-        cancelText="取消"
-        confirmLoading={submitting}
+        footer={null}
         destroyOnHidden
         onCancel={closeDialog}
-        onOk={() => void handleSubmit()}
       >
-        <Form<UserFormValues>
+        <UserFormContent
           key={dialogKey}
-          form={userForm}
-          labelCol={{ flex: '76px' }}
-          wrapperCol={{ flex: '1' }}
           initialValues={modalInitialValues}
-          preserve={false}
-          className="mt-4"
-        >
-          <Row gutter={16}>
-            <Col xs={24} sm={12}>
-              <Form.Item
-                label="用户名"
-                name="username"
-                labelCol={{ flex: '76px' }}
-                wrapperCol={{ flex: '1' }}
-                rules={[
-                  { required: true, message: '请输入用户名' },
-                  { min: 2, message: '用户名至少 2 个字符' },
-                ]}
-              >
-                <Input disabled={Boolean(editingId)} />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={12}>
-              <Form.Item
-                label="昵称"
-                name="nickname"
-                labelCol={{ flex: '76px' }}
-                wrapperCol={{ flex: '1' }}
-                rules={[{ required: true, message: '请输入昵称' }]}
-              >
-                <Input />
-              </Form.Item>
-            </Col>
-            {!editingId ? (
-              <Col xs={24} sm={12}>
-                <Form.Item
-                  label="初始密码"
-                  name="password"
-                  labelCol={{ flex: '76px' }}
-                  wrapperCol={{ flex: '1' }}
-                  rules={[
-                    { required: true, message: '请输入初始密码' },
-                    { min: 6, message: '初始密码至少 6 位' },
-                  ]}
-                >
-                  <Input.Password autoComplete="new-password" />
-                </Form.Item>
-              </Col>
-            ) : null}
-            <Col xs={24} sm={12}>
-              <Form.Item
-                label="归属部门"
-                name="deptId"
-                labelCol={{ flex: '76px' }}
-                wrapperCol={{ flex: '1' }}
-                rules={[{ required: true, message: '请选择部门' }]}
-              >
-                <TreeSelect
-                  treeData={deptSelectData}
-                  treeDefaultExpandAll
-                  placeholder="请选择部门"
-                  style={{ width: '100%' }}
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={12}>
-              <Form.Item
-                label="手机号"
-                name="mobile"
-                labelCol={{ flex: '76px' }}
-                wrapperCol={{ flex: '1' }}
-              >
-                <Input />
-              </Form.Item>
-            </Col>
-            <Col xs={24} sm={12}>
-              <Form.Item
-                label="邮箱"
-                name="email"
-                labelCol={{ flex: '76px' }}
-                wrapperCol={{ flex: '1' }}
-              >
-                <Input />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Form.Item label="角色" name="roleIds">
-            <Select
-              mode="multiple"
-              placeholder="请选择角色"
-              options={roleOptions.map((r) => ({ label: r.name, value: r.id }))}
-            />
-          </Form.Item>
-
-          <Form.Item label="岗位" name="postIds">
-            <Select
-              mode="multiple"
-              placeholder="请选择岗位"
-              options={postOptions.map((p) => ({ label: p.name, value: p.id }))}
-            />
-          </Form.Item>
-
-          <Form.Item label="状态" name="status">
-            <Radio.Group
-              options={[
-                { label: '正常', value: 0 },
-                { label: '停用', value: 1 },
-              ]}
-            />
-          </Form.Item>
-        </Form>
+          isEdit={Boolean(editingId)}
+          submitting={submitting}
+          deptSelectData={deptSelectData}
+          roleOptions={roleOptions}
+          postOptions={postOptions}
+          onCancel={closeDialog}
+          onSubmit={handleSubmit}
+        />
       </Modal>
 
       <Modal
         open={pwdOpen}
         title="重置密码"
         width={420}
-        okText="保存"
-        cancelText="取消"
-        confirmLoading={pwdSubmitting}
+        footer={null}
         destroyOnHidden
         onCancel={() => {
           setPwdOpen(false);
           setPwdUser(null);
         }}
-        onOk={() => void handleSubmitResetPwd()}
       >
-        <p className="text-sm text-slate-600 dark:text-slate-300 mt-2 mb-4">
-          为用户 &quot;{pwdUser?.username ?? ''}&quot; 设置新密码（至少6位）
-        </p>
-        <Form<{ password: string }> form={pwdForm} preserve={false}>
-          <Form.Item
-            label="新密码"
-            name="password"
-            rules={[
-              { required: true, message: '请输入新密码' },
-              { min: 6, message: '密码长度至少 6 位' },
-            ]}
-          >
-            <Input.Password placeholder="请输入至少 6 位新密码" autoComplete="new-password" />
-          </Form.Item>
-        </Form>
+        <ResetPwdFormContent
+          key={pwdKey}
+          username={pwdUser?.username ?? ''}
+          submitting={pwdSubmitting}
+          onCancel={() => {
+            setPwdOpen(false);
+            setPwdUser(null);
+          }}
+          onSubmit={handleSubmitResetPwd}
+        />
       </Modal>
 
       <Modal

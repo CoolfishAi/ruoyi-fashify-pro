@@ -29,6 +29,7 @@ import { AuthGuard } from '@/components/AuthGuard';
 import { DictSelect } from '@/components/DictSelect';
 import { DictTag } from '@/components/DictTag';
 import { getFeedback } from '@/utils/feedback';
+import { splitCheckedForLinkedMode } from '@/views/system/role/menuCheckUtils';
 
 interface RoleItem {
   id: number;
@@ -104,9 +105,72 @@ function toDeptTreeData(nodes: DeptNode[]): TreeDataNode[] {
   }));
 }
 
+interface RoleFormContentProps {
+  initialValues: RoleFormValues;
+  codeDisabled: boolean;
+  submitting: boolean;
+  onCancel: () => void;
+  onSubmit: (values: RoleFormValues) => Promise<void>;
+}
+
+function RoleFormContent({
+  initialValues,
+  codeDisabled,
+  submitting,
+  onCancel,
+  onSubmit,
+}: RoleFormContentProps) {
+  const [roleForm] = Form.useForm<RoleFormValues>();
+
+  return (
+    <Form<RoleFormValues>
+      form={roleForm}
+      labelCol={{ span: 5 }}
+      wrapperCol={{ span: 19 }}
+      initialValues={initialValues}
+      onFinish={(values) => void onSubmit(values)}
+      className="mt-4"
+    >
+      <Form.Item
+        label="角色名称"
+        name="name"
+        rules={[{ required: true, message: '请输入角色名称' }]}
+      >
+        <Input />
+      </Form.Item>
+      <Form.Item
+        label="角色编码"
+        name="code"
+        rules={[{ required: true, message: '请输入角色编码' }]}
+      >
+        <Input disabled={codeDisabled} />
+      </Form.Item>
+      <Form.Item label="排序" name="sort">
+        <InputNumber min={0} style={{ width: '100%' }} />
+      </Form.Item>
+      <Form.Item label="状态" name="status">
+        <Radio.Group
+          options={[
+            { label: '正常', value: 0 },
+            { label: '停用', value: 1 },
+          ]}
+        />
+      </Form.Item>
+      <Form.Item label="备注" name="remark">
+        <Input.TextArea rows={2} />
+      </Form.Item>
+      <div className="flex justify-end gap-2 mt-6">
+        <Button onClick={onCancel}>取消</Button>
+        <Button type="primary" htmlType="submit" loading={submitting}>
+          保存
+        </Button>
+      </div>
+    </Form>
+  );
+}
+
 export default function SystemRolePage() {
   const actionRef = useRef<ActionType | undefined>(undefined);
-  const [roleForm] = Form.useForm<RoleFormValues>();
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -153,13 +217,7 @@ export default function SystemRolePage() {
     setEditingRole(null);
   };
 
-  const handleSubmit = async () => {
-    let values: RoleFormValues;
-    try {
-      values = await roleForm.validateFields();
-    } catch {
-      return;
-    }
+  const handleSubmit = async (values: RoleFormValues) => {
     setSubmitting(true);
     try {
       if (editingRole) {
@@ -437,51 +495,18 @@ export default function SystemRolePage() {
         open={dialogOpen}
         title={editingRole ? '编辑角色' : '新增角色'}
         width={480}
-        okText="保存"
-        cancelText="取消"
-        confirmLoading={submitting}
+        footer={null}
         destroyOnHidden
         onCancel={closeDialog}
-        onOk={() => void handleSubmit()}
       >
-        <Form<RoleFormValues>
+        <RoleFormContent
           key={dialogKey}
-          form={roleForm}
-          labelCol={{ span: 5 }}
-          wrapperCol={{ span: 19 }}
           initialValues={modalInitialValues}
-          preserve={false}
-          className="mt-4"
-        >
-          <Form.Item
-            label="角色名称"
-            name="name"
-            rules={[{ required: true, message: '请输入角色名称' }]}
-          >
-            <Input />
-          </Form.Item>
-          <Form.Item
-            label="角色编码"
-            name="code"
-            rules={[{ required: true, message: '请输入角色编码' }]}
-          >
-            <Input disabled={editingRole?.code === 'super_admin'} />
-          </Form.Item>
-          <Form.Item label="排序" name="sort">
-            <InputNumber min={0} style={{ width: '100%' }} />
-          </Form.Item>
-          <Form.Item label="状态" name="status">
-            <Radio.Group
-              options={[
-                { label: '正常', value: 0 },
-                { label: '停用', value: 1 },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item label="备注" name="remark">
-            <Input.TextArea rows={2} />
-          </Form.Item>
-        </Form>
+          codeDisabled={editingRole?.code === 'super_admin'}
+          submitting={submitting}
+          onCancel={closeDialog}
+          onSubmit={handleSubmit}
+        />
       </Modal>
 
       <Modal
@@ -501,8 +526,18 @@ export default function SystemRolePage() {
             checked={menuCheckStrictly}
             onChange={(e) => {
               const next = e.target.checked;
+              if (next) {
+                setMenuCheckedKeys((prev) => [...new Set([...prev, ...menuHalfCheckedKeys])]);
+                setMenuHalfCheckedKeys([]);
+              } else {
+                const { checked, halfChecked } = splitCheckedForLinkedMode(
+                  menuTreeData,
+                  menuCheckedKeys
+                );
+                setMenuCheckedKeys(checked);
+                setMenuHalfCheckedKeys(halfChecked);
+              }
               setMenuCheckStrictly(next);
-              if (next) setMenuHalfCheckedKeys([]);
             }}
           >
             父子独立勾选
