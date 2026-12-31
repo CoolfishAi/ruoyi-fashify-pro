@@ -7,6 +7,7 @@ import vueParser from 'vue-eslint-parser';
 export default [
   {
     ignores: [
+      '.worktrees/**',
       '**/node_modules/**',
       '**/dist/**',
       '**/coverage/**',

@@ -12,6 +12,7 @@
     "db:seed": "pnpm --dir backend db:seed",
     "test:backend": "pnpm --dir backend test",
     "test:e2e": "pnpm --dir frontend test:e2e",
+    "bench": "node scripts/bench.mjs",
     "build": "pnpm --dir backend build && pnpm --dir frontend build",
     "verify": "pnpm check:repo && pnpm typecheck && pnpm lint && pnpm test:backend && pnpm build"
   },

@@ -20,6 +20,8 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin123}
     volumes:
       - ./monitor/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitor/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitor/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafana_data:/var/lib/grafana
     ports:
       - '3001:3000'

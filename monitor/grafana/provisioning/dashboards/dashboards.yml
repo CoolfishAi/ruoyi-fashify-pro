@@ -1,0 +1,11 @@
+apiVersion: 1
+
+providers:
+  - name: 'RuoYi-Fastify-Pro'
+    orgId: 1
+    folder: 'RuoYi-Fastify-Pro'
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /var/lib/grafana/dashboards

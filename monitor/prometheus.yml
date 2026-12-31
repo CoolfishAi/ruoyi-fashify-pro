@@ -5,5 +5,10 @@ global:
 scrape_configs:
   - job_name: 'ruoyi-fastify-backend'
     metrics_path: '/metrics'
+    # When METRICS_TOKEN is enabled on the backend, mount the token file into
+    # /etc/prometheus/metrics.token (see docker-compose.monitor.yml) and uncomment:
+    # authorization:
+    #   type: Bearer
+    #   credentials_file: /etc/prometheus/metrics.token
     static_configs:
       - targets: ['backend:3000']

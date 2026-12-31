@@ -227,8 +227,15 @@ function checkRedisKeysAndHardDeletes() {
     }
   }
 
-  // Only join tables and operate-log retention cleanup may execute physical db.delete(...)
-  const allowedHardDeleteTables = new Set(['sysUserRole', 'sysUserPost', 'sysRoleMenu', 'infraOperateLog']);
+  // Only join tables and append-only log retention cleanup may execute physical db.delete(...)
+  const allowedHardDeleteTables = new Set([
+    'sysUserRole',
+    'sysUserPost',
+    'sysRoleMenu',
+    'infraOperateLog',
+    'infraLoginLog',
+    'infraJobLog',
+  ]);
   const moduleFiles = walkFiles('backend/src/modules', (p) => p.endsWith('.ts'));
   for (const file of moduleFiles) {
     const content = stripJsComments(readText(file));
