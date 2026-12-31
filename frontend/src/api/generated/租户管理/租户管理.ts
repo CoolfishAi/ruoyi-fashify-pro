@@ -7,6 +7,8 @@
 import type {
   DeleteAdminApiSystemTenantDelete200,
   DeleteAdminApiSystemTenantDeleteParams,
+  GetAdminApiSystemTenantGetIdByDomain200,
+  GetAdminApiSystemTenantGetIdByDomainParams,
   GetAdminApiSystemTenantGetIdByName200,
   GetAdminApiSystemTenantGetIdByNameParams,
   GetAdminApiSystemTenantPage200,
@@ -37,6 +39,15 @@ type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
  options?: SecondParameter<typeof orvalMutator<GetAdminApiSystemTenantGetIdByName200>>,) => {
       return orvalMutator<GetAdminApiSystemTenantGetIdByName200>(
       {url: `/admin-api/system/tenant/get-id-by-name`, method: 'GET',
+        params
+    },
+      options);
+    }
+  export const getAdminApiSystemTenantGetIdByDomain = (
+    params: GetAdminApiSystemTenantGetIdByDomainParams,
+ options?: SecondParameter<typeof orvalMutator<GetAdminApiSystemTenantGetIdByDomain200>>,) => {
+      return orvalMutator<GetAdminApiSystemTenantGetIdByDomain200>(
+      {url: `/admin-api/system/tenant/get-id-by-domain`, method: 'GET',
         params
     },
       options);
@@ -81,6 +92,7 @@ type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
     }
   export type GetAdminApiSystemTenantSimpleListResult = NonNullable<Awaited<ReturnType<typeof getAdminApiSystemTenantSimpleList>>>
 export type GetAdminApiSystemTenantGetIdByNameResult = NonNullable<Awaited<ReturnType<typeof getAdminApiSystemTenantGetIdByName>>>
+export type GetAdminApiSystemTenantGetIdByDomainResult = NonNullable<Awaited<ReturnType<typeof getAdminApiSystemTenantGetIdByDomain>>>
 export type GetAdminApiSystemTenantPageResult = NonNullable<Awaited<ReturnType<typeof getAdminApiSystemTenantPage>>>
 export type PostAdminApiSystemTenantCreateResult = NonNullable<Awaited<ReturnType<typeof postAdminApiSystemTenantCreate>>>
 export type PutAdminApiSystemTenantUpdateResult = NonNullable<Awaited<ReturnType<typeof putAdminApiSystemTenantUpdate>>>

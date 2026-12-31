@@ -5,9 +5,22 @@
  * OpenAPI spec version: 2.0.0
  */
 import type {
+  DeleteAdminApiInfraCodegenDelete200,
+  DeleteAdminApiInfraCodegenDeleteParams,
+  GetAdminApiInfraCodegenDetail200,
+  GetAdminApiInfraCodegenDetailParams,
+  GetAdminApiInfraCodegenDownloadParams,
+  GetAdminApiInfraCodegenPage200,
+  GetAdminApiInfraCodegenPageParams,
   GetAdminApiInfraCodegenPreview200,
   GetAdminApiInfraCodegenPreviewParams,
-  GetAdminApiInfraCodegenTables200
+  GetAdminApiInfraCodegenTables200,
+  PostAdminApiInfraCodegenImport200,
+  PostAdminApiInfraCodegenImportBody,
+  PostAdminApiInfraCodegenSync200,
+  PostAdminApiInfraCodegenSyncParams,
+  PutAdminApiInfraCodegenUpdate200,
+  PutAdminApiInfraCodegenUpdateBody
 } from '../model';
 
 import { orvalMutator } from '../../../utils/request.ts';
@@ -24,8 +37,64 @@ type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
     },
       options);
     }
+  export const getAdminApiInfraCodegenPage = (
+    params?: GetAdminApiInfraCodegenPageParams,
+ options?: SecondParameter<typeof orvalMutator<GetAdminApiInfraCodegenPage200>>,) => {
+      return orvalMutator<GetAdminApiInfraCodegenPage200>(
+      {url: `/admin-api/infra/codegen/page`, method: 'GET',
+        params
+    },
+      options);
+    }
+  export const getAdminApiInfraCodegenDetail = (
+    params: GetAdminApiInfraCodegenDetailParams,
+ options?: SecondParameter<typeof orvalMutator<GetAdminApiInfraCodegenDetail200>>,) => {
+      return orvalMutator<GetAdminApiInfraCodegenDetail200>(
+      {url: `/admin-api/infra/codegen/detail`, method: 'GET',
+        params
+    },
+      options);
+    }
+  export const postAdminApiInfraCodegenImport = (
+    postAdminApiInfraCodegenImportBody: PostAdminApiInfraCodegenImportBody,
+ options?: SecondParameter<typeof orvalMutator<PostAdminApiInfraCodegenImport200>>,) => {
+      return orvalMutator<PostAdminApiInfraCodegenImport200>(
+      {url: `/admin-api/infra/codegen/import`, method: 'POST',
+      headers: {'Content-Type': 'application/json', },
+      data: postAdminApiInfraCodegenImportBody
+    },
+      options);
+    }
+  export const putAdminApiInfraCodegenUpdate = (
+    putAdminApiInfraCodegenUpdateBody: PutAdminApiInfraCodegenUpdateBody,
+ options?: SecondParameter<typeof orvalMutator<PutAdminApiInfraCodegenUpdate200>>,) => {
+      return orvalMutator<PutAdminApiInfraCodegenUpdate200>(
+      {url: `/admin-api/infra/codegen/update`, method: 'PUT',
+      headers: {'Content-Type': 'application/json', },
+      data: putAdminApiInfraCodegenUpdateBody
+    },
+      options);
+    }
+  export const postAdminApiInfraCodegenSync = (
+    params: PostAdminApiInfraCodegenSyncParams,
+ options?: SecondParameter<typeof orvalMutator<PostAdminApiInfraCodegenSync200>>,) => {
+      return orvalMutator<PostAdminApiInfraCodegenSync200>(
+      {url: `/admin-api/infra/codegen/sync`, method: 'POST',
+        params
+    },
+      options);
+    }
+  export const deleteAdminApiInfraCodegenDelete = (
+    params: DeleteAdminApiInfraCodegenDeleteParams,
+ options?: SecondParameter<typeof orvalMutator<DeleteAdminApiInfraCodegenDelete200>>,) => {
+      return orvalMutator<DeleteAdminApiInfraCodegenDelete200>(
+      {url: `/admin-api/infra/codegen/delete`, method: 'DELETE',
+        params
+    },
+      options);
+    }
   export const getAdminApiInfraCodegenPreview = (
-    params: GetAdminApiInfraCodegenPreviewParams,
+    params?: GetAdminApiInfraCodegenPreviewParams,
  options?: SecondParameter<typeof orvalMutator<GetAdminApiInfraCodegenPreview200>>,) => {
       return orvalMutator<GetAdminApiInfraCodegenPreview200>(
       {url: `/admin-api/infra/codegen/preview`, method: 'GET',
@@ -33,5 +102,21 @@ type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
     },
       options);
     }
+  export const getAdminApiInfraCodegenDownload = (
+    params?: GetAdminApiInfraCodegenDownloadParams,
+ options?: SecondParameter<typeof orvalMutator<void>>,) => {
+      return orvalMutator<void>(
+      {url: `/admin-api/infra/codegen/download`, method: 'GET',
+        params
+    },
+      options);
+    }
   export type GetAdminApiInfraCodegenTablesResult = NonNullable<Awaited<ReturnType<typeof getAdminApiInfraCodegenTables>>>
+export type GetAdminApiInfraCodegenPageResult = NonNullable<Awaited<ReturnType<typeof getAdminApiInfraCodegenPage>>>
+export type GetAdminApiInfraCodegenDetailResult = NonNullable<Awaited<ReturnType<typeof getAdminApiInfraCodegenDetail>>>
+export type PostAdminApiInfraCodegenImportResult = NonNullable<Awaited<ReturnType<typeof postAdminApiInfraCodegenImport>>>
+export type PutAdminApiInfraCodegenUpdateResult = NonNullable<Awaited<ReturnType<typeof putAdminApiInfraCodegenUpdate>>>
+export type PostAdminApiInfraCodegenSyncResult = NonNullable<Awaited<ReturnType<typeof postAdminApiInfraCodegenSync>>>
+export type DeleteAdminApiInfraCodegenDeleteResult = NonNullable<Awaited<ReturnType<typeof deleteAdminApiInfraCodegenDelete>>>
 export type GetAdminApiInfraCodegenPreviewResult = NonNullable<Awaited<ReturnType<typeof getAdminApiInfraCodegenPreview>>>
+export type GetAdminApiInfraCodegenDownloadResult = NonNullable<Awaited<ReturnType<typeof getAdminApiInfraCodegenDownload>>>
