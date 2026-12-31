@@ -47,16 +47,31 @@ function resolveJwtSecrets() {
   return { accessSecret, refreshSecret };
 }
 
+export function resolveTrustProxy(
+  raw: string | undefined
+): boolean | string | string[] | ((address: string, hop: number) => boolean) {
+  const trimmed = raw?.trim();
+  if (!trimmed) return (_address: string, hop: number) => hop < 1;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'false' || lower === '0') return false;
+  if (lower === 'true') return true;
+  if (/^\d+$/.test(trimmed)) {
+    const maxHops = Number(trimmed);
+    return (_address: string, hop: number) => hop < maxHops;
+  }
+  const parts = trimmed
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return parts.length <= 1 ? (parts[0] ?? false) : parts;
+}
+
 export async function buildApp() {
   const isTest = process.env.NODE_ENV === 'test';
   const isDev = process.env.NODE_ENV === 'development';
   const { accessSecret, refreshSecret } = resolveJwtSecrets();
 
-  const trustProxy = process.env.TRUST_PROXY
-    ? process.env.TRUST_PROXY === 'true'
-      ? true
-      : process.env.TRUST_PROXY
-    : (_address: string, hop: number) => hop <= 1;
+  const trustProxy = resolveTrustProxy(process.env.TRUST_PROXY);
 
   const app = Fastify({
     trustProxy,
@@ -137,10 +152,14 @@ export async function buildApp() {
 
   app.addHook('onRequest', (request, _reply, done) => {
     const headerTenant = Number(request.headers['tenant-id'] ?? 1);
+    const validTenantId =
+      Number.isInteger(headerTenant) && headerTenant >= 1 && headerTenant <= 2_147_483_647
+        ? headerTenant
+        : 1;
     requestContext.run(
       {
         requestId: request.id,
-        tenantId: Number.isFinite(headerTenant) && headerTenant > 0 ? headerTenant : 1,
+        tenantId: validTenantId,
       },
       done
     );

@@ -52,9 +52,10 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function logout() {
-    const rt = refreshToken.value;
+    const rt = localStorage.getItem('refreshToken') || refreshToken.value;
+    const at = localStorage.getItem('accessToken') || accessToken.value;
     try {
-      if (accessToken.value) {
+      if (at || rt) {
         await postAdminApiSystemAuthLogout(rt ? { refreshToken: rt } : {});
       }
     } catch {

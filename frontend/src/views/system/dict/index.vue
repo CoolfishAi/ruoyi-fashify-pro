@@ -138,12 +138,23 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import {
+  deleteAdminApiSystemDictDataDelete,
+  deleteAdminApiSystemDictTypeDelete,
+  getAdminApiSystemDictDataPage,
+  getAdminApiSystemDictTypePage,
+  postAdminApiSystemDictDataCreate,
+  postAdminApiSystemDictRefreshCache,
+  postAdminApiSystemDictTypeCreate,
+  putAdminApiSystemDictDataUpdate,
+  putAdminApiSystemDictTypeUpdate,
+  unwrapApi,
+} from '@/api';
 import DictTag from '@/components/DictTag.vue';
 import ProPagination from '@/components/ProPagination.vue';
 import TableToolbar from '@/components/TableToolbar.vue';
 import { useTable } from '@/hooks/useTable';
 import { useDictStore } from '@/store/modules/dict';
-import http, { type PageData } from '@/utils/request';
 
 defineOptions({ name: 'SystemDict' });
 
@@ -177,10 +188,16 @@ const { loading, list, total, query, fetchList, handleSearch, handleReset, after
   { name: string; type: string }
 >(
   (params, signal) =>
-    http.get<PageData<DictTypeRow>>(
-      '/system/dict/type/page',
-      { ...params, name: params.name || undefined, type: params.type || undefined },
-      { signal }
+    unwrapApi(
+      getAdminApiSystemDictTypePage(
+        {
+          pageNo: params.pageNo,
+          pageSize: params.pageSize,
+          name: params.name || undefined,
+          type: params.type || undefined,
+        },
+        { signal }
+      )
     ),
   { name: '', type: '' }
 );
@@ -214,16 +231,18 @@ async function submitType() {
   submitting.value = true;
   try {
     if (typeForm.id) {
-      await http.put('/system/dict/type/update', {
-        id: typeForm.id,
-        name: typeForm.name,
-        status: typeForm.status,
-        remark: typeForm.remark,
-      });
+      await unwrapApi(
+        putAdminApiSystemDictTypeUpdate({
+          id: typeForm.id,
+          name: typeForm.name,
+          status: typeForm.status,
+          remark: typeForm.remark,
+        })
+      );
       ElMessage.success('字典类型已更新');
     } else {
       const { id: _i, ...payload } = typeForm;
-      await http.post('/system/dict/type/create', payload);
+      await unwrapApi(postAdminApiSystemDictTypeCreate(payload));
       ElMessage.success('字典类型已创建');
     }
     typeDialogOpen.value = false;
@@ -235,14 +254,14 @@ async function submitType() {
 }
 
 async function handleDeleteType(id: number) {
-  await http.delete('/system/dict/type/delete', { id });
+  await unwrapApi(deleteAdminApiSystemDictTypeDelete({ id }));
   ElMessage.success('删除成功');
   dictStore.invalidate();
   afterDelete();
 }
 
 async function handleRefreshCache() {
-  await http.post('/system/dict/refresh-cache', {});
+  await unwrapApi(postAdminApiSystemDictRefreshCache());
   dictStore.invalidate();
   ElMessage.success('字典缓存已刷新');
 }
@@ -266,11 +285,13 @@ async function fetchDictData() {
   if (!activeDictType.value) return;
   dataLoading.value = true;
   try {
-    const res = await http.get<PageData<DictDataRow>>('/system/dict/data/page', {
-      dictType: activeDictType.value.type,
-      pageNo: 1,
-      pageSize: 100,
-    });
+    const res = await unwrapApi(
+      getAdminApiSystemDictDataPage({
+        dictType: activeDictType.value.type,
+        pageNo: 1,
+        pageSize: 100,
+      })
+    );
     dataList.value = res.list;
   } finally {
     dataLoading.value = false;
@@ -305,11 +326,11 @@ async function submitData() {
   submitting.value = true;
   try {
     if (dataForm.id) {
-      await http.put('/system/dict/data/update', dataForm);
+      await unwrapApi(putAdminApiSystemDictDataUpdate(dataForm));
       ElMessage.success('字典项已更新');
     } else {
       const { id: _i, ...payload } = dataForm;
-      await http.post('/system/dict/data/create', { ...payload, dictType: activeDictType.value.type });
+      await unwrapApi(postAdminApiSystemDictDataCreate({ ...payload, dictType: activeDictType.value.type }));
       ElMessage.success('字典项已创建');
     }
     dataDialogOpen.value = false;
@@ -321,7 +342,7 @@ async function submitData() {
 }
 
 async function handleDeleteData(id: number) {
-  await http.delete('/system/dict/data/delete', { id });
+  await unwrapApi(deleteAdminApiSystemDictDataDelete({ id }));
   ElMessage.success('删除成功');
   if (activeDictType.value) dictStore.invalidate(activeDictType.value.type);
   await fetchDictData();

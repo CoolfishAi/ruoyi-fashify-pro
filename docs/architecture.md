@@ -30,7 +30,7 @@ The repository holds two standalone pnpm packages (`backend/` and `frontend/`). 
 
 Defined in `backend/src/app.ts`, `backend/src/framework/security/auth.ts`, `backend/src/framework/audit/operate-log-hook.ts`, and `backend/src/framework/response/error-handler.ts`.
 
-1. Fastify initializes `trustProxy` (configurable via `TRUST_PROXY`) and registers plugins in order: `helmet`, `cors` (default origins include `5173` and Playwright `5179`), `multipart` (20 MB, 5 files), Redis-backed `rateLimit`, `@fastify/jwt` default access secret, `@fastify/jwt` `refresh` namespace, `fastify-metrics` (`/metrics`, optional `METRICS_TOKEN` Bearer guard), and Swagger (`/docs`, enabled when `ENABLE_DOCS=true` or non-production).
+1. Fastify initializes `trustProxy` via `resolveTrustProxy(process.env.TRUST_PROXY)` (default `1`, trusting 1 reverse-proxy hop; `'false'`/`'0'` disables it) and registers plugins in order: `helmet`, `cors` (default origins include `5173` and Playwright `5179`), `multipart` (20 MB, 5 files), Redis-backed `rateLimit`, `@fastify/jwt` default access secret, `@fastify/jwt` `refresh` namespace, `fastify-metrics` (`/metrics`, optional `METRICS_TOKEN` Bearer guard), and Swagger (`/docs`, enabled when `ENABLE_DOCS=true` or non-production).
 2. `onRequest` initializes `requestContext` (`AsyncLocalStorage`) with `requestId` and `tenantId` parsed from header `tenant-id` (fallback `1`), and records `requestStartTime` for audit timing.
 3. Route `preHandler` runs `authenticate`, `requirePermission(code)`, or `requirePlatformAdmin()`:
    - Verifies JWT access token and checks `tokenType === 'access'` and non-empty `jti`.
@@ -38,7 +38,7 @@ Defined in `backend/src/app.ts`, `backend/src/framework/security/auth.ts`, `back
    - Loads `AuthUserContext` from Redis cache (`ruoyi:perm:<tenantId>:<userId>`, TTL 300s) or PostgreSQL (verifies active non-expired tenant, active user, tenant package menu ceiling with fail-closed `[]` for missing/disabled/empty non-platform packages, active roles, and active menus).
    - Overwrites `requestContext` store with verified `tenantId`, `userId`, `username`, `deptId`, and `isPlatformAdmin`, neutralizing forged `tenant-id` headers on authenticated routes.
 4. `fastify-type-provider-zod` validates `params`, `querystring`, and `body`, runs the handler, and serializes responses against declared `okSchema` or `pageSchema`.
-5. `onResponse` in `registerOperateLogHook` persists mutating `/admin-api/*` requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding login and refresh) into `infra_operate_log`, defaults unauthenticated `tenantId` to `1`, redacts keys listed in `SENSITIVE_KEYS` inside `backend/src/framework/audit/operate-log-hook.ts`, and wraps overlong JSON payloads in `{ truncated: true, preview }`. Persistence failures log a warning without breaking the response.
+5. `onResponse` in `registerOperateLogHook` persists mutating `/admin-api/*` requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding login and refresh) into `infra_operate_log`, defaults unauthenticated `tenantId` to `1`, redacts keys listed in `SENSITIVE_KEYS` inside `backend/src/framework/audit/operate-log-hook.ts` case-insensitively in both payload and URL query string, and wraps overlong JSON payloads in `{ truncated: true, preview }`. Persistence failures log a warning without breaking the response.
 6. Thrown errors go to `globalErrorHandler`.
 
 ## 3. Database table matrix
@@ -79,8 +79,8 @@ Query and delete using explicit `eq(table.tenantId, tenantId)` inside replacemen
 | `sys_dict_type` | `modules/system/dict/schema.ts` | `requirePlatformAdmin()` + `system:dict:*` | `unique(type)` |
 | `sys_dict_data` | `modules/system/dict/schema.ts` | `requirePlatformAdmin()` + `system:dict:*` | None |
 | `infra_config` | `modules/infra/config/schema.ts` | `requirePlatformAdmin()` | `unique(key)` |
-| `infra_job` | `modules/infra/job/schema.ts` | `requirePlatformAdmin()` | `uq_infra_job_name (name)` |
-| `infra_job_log` | `modules/infra/job/schema.ts` | Written by `jobScheduler` | None |
+| `infra_job` | `modules/infra/job/schema.ts` | `requirePlatformAdmin()` (reads and writes) | `uq_infra_job_name (name)` |
+| `infra_job_log` | `modules/infra/job/schema.ts` | Written by `jobScheduler`, reads guarded by `requirePlatformAdmin()` | None |
 
 Non-table platform-only endpoints also guard with `requirePlatformAdmin()`: `/admin-api/infra/codegen/*`, `/admin-api/infra/monitor/{server,redis}`, and `POST /admin-api/system/dict/refresh-cache`.
 
@@ -113,7 +113,7 @@ All keys live in `redisKeys` inside `backend/src/framework/security/constants.ts
 | --- | --- | --- | --- |
 | `ruoyi:session:<jti>` | Active online session payload (stores paired `refreshJti`) | Access JWT TTL | Logout or force-logout (`revokeAccessSession` + paired `refreshJti` deletion) |
 | `ruoyi:blacklist:<jti>` | Revoked access token guard (also checked during refresh) | Remaining access TTL (min 60s) | Logout or force-logout |
-| `ruoyi:refresh:<jti>` | Single-use refresh token metadata | Refresh JWT TTL | Atomic `GETDEL` in `consumeRefreshToken` or force-logout |
+| `ruoyi:refresh:<jti>` | Single-use refresh token metadata (bulk scan via `ruoyi:refresh:*`) | Refresh JWT TTL | Atomic `GETDEL` in `consumeRefreshToken`, force-logout, or password/disable revocation |
 | `ruoyi:perm:<tenantId>:<userId>` | Serialized `AuthUserContext` | 300s | User profile/status/role/delete: `invalidateUserPermCache` |
 | `ruoyi:perm:<tenantId>:*` | Tenant-wide permission caches | 300s | Role update/menu/data-scope/delete or tenant update/delete: `invalidateByPattern` |
 | `ruoyi:perm:*` | All permission caches | 300s | Menu create/update/delete or tenant package update: `invalidateByPattern` |
@@ -121,7 +121,8 @@ All keys live in `redisKeys` inside `backend/src/framework/security/constants.ts
 | `ruoyi:login_fail:<tenantId>:<username>` | Consecutive password failure counter | 900s (locks at 5) | Successful login (`clearLoginFailure`) |
 | `ruoyi:captcha:<id>` | Math SVG captcha answer | 120s | Atomic `GETDEL` on verification |
 | `ruoyi:sse_ticket:<ticket>` | One-time SSE handshake identity | 30s | Atomic `GETDEL` on `GET /sse` handshake |
-| `ruoyi:job_lock:<jobId>` | Distributed cron execution lock (`NX`) | 55s | Expires automatically |
+| `ruoyi:job_lock:<jobId>` | Distributed cron execution lock (`NX`) | 55s | Expires automatically or released after run |
+| `ruoyi:channel:job_sync` | Redis Pub/Sub channel synchronizing cron schedule updates across instances | N/A | Published on job create/update/status/delete (`jobScheduler.syncJob`) |
 | `ruoyi:channel:notify` | Redis Pub/Sub broadcast channel for multi-instance SSE | N/A | Published on `sseManager.publish` |
 
 ## 6. Error, file security, and response contracts
@@ -137,7 +138,7 @@ All keys live in `redisKeys` inside `backend/src/framework/security/constants.ts
   - `1002000005` missing or invalid captcha
   - `1002000006` user account disabled
 - `globalErrorHandler` translates Zod validation errors to HTTP `400`, PostgreSQL `23505` (unique conflict) to HTTP `409`, PostgreSQL `23503` (foreign key) and `22P02` (invalid syntax) to HTTP `400`, and rate limit rejections to HTTP `429`.
-- File endpoints (`backend/src/modules/infra/file/routes.ts`) require `infra:file:create` for uploads; content downloads enforce `deleted = false` and emit `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, and `Content-Disposition: attachment` for active MIME types.
+- File endpoints (`backend/src/modules/infra/file/routes.ts`) require `infra:file:create` for uploads; content downloads enforce `deleted = false` and emit `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, and RFC 5987 `Content-Disposition: attachment` for active MIME types.
 
 ## 7. Frontend runtime architecture
 

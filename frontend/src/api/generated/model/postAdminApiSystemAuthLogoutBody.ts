@@ -7,4 +7,4 @@
 
 export type PostAdminApiSystemAuthLogoutBody = never | {
   refreshToken?: string;
-};
+} | null;

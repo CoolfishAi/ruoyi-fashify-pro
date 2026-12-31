@@ -65,7 +65,7 @@ export const menuRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     '/list',
     {
-      preHandler: [requirePermission('system:menu:query')],
+      preHandler: [requirePlatformAdmin(), requirePermission('system:menu:query')],
       schema: {
         tags: ['菜单管理'],
         querystring: z.object({

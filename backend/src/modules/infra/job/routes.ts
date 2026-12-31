@@ -48,7 +48,7 @@ export const jobRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     '/handlers',
     {
-      preHandler: [requirePermission('infra:job:query')],
+      preHandler: [requirePlatformAdmin(), requirePermission('infra:job:query')],
       schema: {
         tags: ['定时任务'],
         response: {
@@ -62,7 +62,7 @@ export const jobRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     '/page',
     {
-      preHandler: [requirePermission('infra:job:query')],
+      preHandler: [requirePlatformAdmin(), requirePermission('infra:job:query')],
       schema: {
         tags: ['定时任务'],
         querystring: z.object({
@@ -252,7 +252,7 @@ export const jobRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     '/log/page',
     {
-      preHandler: [requirePermission('infra:job:query')],
+      preHandler: [requirePlatformAdmin(), requirePermission('infra:job:query')],
       schema: {
         tags: ['定时任务'],
         querystring: z.object({

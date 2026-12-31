@@ -1,7 +1,56 @@
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+
+const FILE_CONTENT_PREFIX = '/admin-api/infra/file/content/';
+const DEV_FALLBACK_FILE_SECRET = 'ruoyi_fastify_access_secret_dev_change_me_2026';
+
+function resolveFileSigningSecret(): string {
+  return process.env.JWT_ACCESS_SECRET || DEV_FALLBACK_FILE_SECRET;
+}
+
+export function stripFileContentSignature(url: string): string {
+  if (!url.startsWith(FILE_CONTENT_PREFIX)) return url;
+  return url.split('?')[0];
+}
+
+export function signFileContentUrl(urlOrPath: string, tenantId: number, ttlSeconds = 3600): string {
+  if (!urlOrPath) return urlOrPath;
+  let storagePath: string;
+  if (urlOrPath.startsWith(FILE_CONTENT_PREFIX)) {
+    storagePath = urlOrPath.slice(FILE_CONTENT_PREFIX.length).split('?')[0];
+  } else if (urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://') || urlOrPath.startsWith('/')) {
+    return urlOrPath;
+  } else {
+    storagePath = urlOrPath.replace(/^\/+/, '');
+  }
+  const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const sig = createHmac('sha256', resolveFileSigningSecret())
+    .update(`${tenantId}:${storagePath}:${exp}`)
+    .digest('base64url');
+  return `${FILE_CONTENT_PREFIX}${storagePath}?tid=${tenantId}&exp=${exp}&sig=${sig}`;
+}
+
+export function verifyFileContentSignature(
+  storagePath: string,
+  tenantId: number,
+  exp: number,
+  sig: string
+): boolean {
+  if (!Number.isInteger(tenantId) || tenantId < 1 || !Number.isInteger(exp) || !sig) {
+    return false;
+  }
+  if (exp < Math.floor(Date.now() / 1000)) {
+    return false;
+  }
+  const expected = createHmac('sha256', resolveFileSigningSecret())
+    .update(`${tenantId}:${storagePath}:${exp}`)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  return sigBuf.length === expBuf.length && timingSafeEqual(sigBuf, expBuf);
+}
 
 export interface StoredFileResult {
   path: string;

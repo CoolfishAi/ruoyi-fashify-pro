@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { count, desc, gte } from 'drizzle-orm';
+import { count, desc, gte, sql } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { db, pool } from '@/framework/database';
@@ -7,6 +7,7 @@ import { notDeletedWhere, tenantWhere } from '@/framework/database/tenant-reposi
 import { ok } from '@/framework/response';
 import { okSchema, toIso } from '@/framework/response/schemas';
 import { authenticate, requirePermission, requirePlatformAdmin } from '@/framework/security/auth';
+import { buildDataScopeSql, resolveDataScope } from '@/framework/security/data-scope';
 import { listOnlineSessions } from '@/framework/security/session';
 import { infraConfig } from '@/modules/infra/config/schema';
 import { infraFile } from '@/modules/infra/file/schema';
@@ -121,42 +122,106 @@ export const monitorRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const authUser = request.authUser!;
+      const hasPerm = (perm: string) =>
+        authUser.isPlatformAdmin ||
+        authUser.permissions.includes('*:*:*') ||
+        authUser.permissions.includes(perm);
+
+      const canViewUsers = hasPerm('system:user:query');
+      const canViewRoles = hasPerm('system:role:query');
+      const canViewFiles = hasPerm('infra:file:query');
+      const canViewLogs = hasPerm('infra:log:query');
+      const canViewOnline = hasPerm('system:online:query');
+
       const sevenDaysAgo = new Date(Date.now() - 6 * 86400 * 1000);
-      sevenDaysAgo.setHours(0, 0, 0, 0);
+      sevenDaysAgo.setUTCHours(0, 0, 0, 0);
+
+      const userScopeSql = canViewUsers
+        ? buildDataScopeSql(await resolveDataScope(authUser), sysUser.deptId, sysUser.id)
+        : undefined;
+
+      const opDayExpr = sql<string>`to_char(date_trunc('day', ${infraOperateLog.createTime} AT TIME ZONE 'UTC'), 'YYYY-MM-DD')`;
+      const loginDayExpr = sql<string>`to_char(date_trunc('day', ${infraLoginLog.createTime} AT TIME ZONE 'UTC'), 'YYYY-MM-DD')`;
 
       const [
-        [{ total: users }],
-        [{ total: roles }],
-        [{ total: tenants }],
-        [{ total: configs }],
-        [{ total: files }],
-        [{ total: jobs }],
-        onlineSessions,
+        users,
+        roles,
+        tenants,
+        configs,
+        files,
+        jobs,
+        onlineUsers,
         recentLogRows,
-        recentOps,
-        recentLogins,
+        opTrendRows,
+        loginTrendRows,
       ] = await Promise.all([
-        db.select({ total: count() }).from(sysUser).where(tenantWhere(sysUser)),
-        db.select({ total: count() }).from(sysRole).where(tenantWhere(sysRole)),
-        db.select({ total: count() }).from(sysTenant).where(notDeletedWhere(sysTenant)),
-        db.select({ total: count() }).from(infraConfig).where(notDeletedWhere(infraConfig)),
-        db.select({ total: count() }).from(infraFile).where(tenantWhere(infraFile)),
-        db.select({ total: count() }).from(infraJob).where(notDeletedWhere(infraJob)),
-        listOnlineSessions(app.redis, authUser.tenantId, authUser.isPlatformAdmin),
-        db
-          .select()
-          .from(infraOperateLog)
-          .where(tenantWhere(infraOperateLog))
-          .orderBy(desc(infraOperateLog.id))
-          .limit(8),
-        db
-          .select({ createTime: infraOperateLog.createTime })
-          .from(infraOperateLog)
-          .where(tenantWhere(infraOperateLog, gte(infraOperateLog.createTime, sevenDaysAgo))),
-        db
-          .select({ createTime: infraLoginLog.createTime })
-          .from(infraLoginLog)
-          .where(tenantWhere(infraLoginLog, gte(infraLoginLog.createTime, sevenDaysAgo))),
+        canViewUsers
+          ? db
+              .select({ total: count() })
+              .from(sysUser)
+              .where(tenantWhere(sysUser, userScopeSql))
+              .then((r) => r[0]?.total ?? 0)
+          : Promise.resolve(0),
+        canViewRoles
+          ? db
+              .select({ total: count() })
+              .from(sysRole)
+              .where(tenantWhere(sysRole))
+              .then((r) => r[0]?.total ?? 0)
+          : Promise.resolve(0),
+        authUser.isPlatformAdmin
+          ? db
+              .select({ total: count() })
+              .from(sysTenant)
+              .where(notDeletedWhere(sysTenant))
+              .then((r) => r[0]?.total ?? 0)
+          : Promise.resolve(1),
+        authUser.isPlatformAdmin
+          ? db
+              .select({ total: count() })
+              .from(infraConfig)
+              .where(notDeletedWhere(infraConfig))
+              .then((r) => r[0]?.total ?? 0)
+          : Promise.resolve(0),
+        canViewFiles
+          ? db
+              .select({ total: count() })
+              .from(infraFile)
+              .where(tenantWhere(infraFile))
+              .then((r) => r[0]?.total ?? 0)
+          : Promise.resolve(0),
+        authUser.isPlatformAdmin
+          ? db
+              .select({ total: count() })
+              .from(infraJob)
+              .where(notDeletedWhere(infraJob))
+              .then((r) => r[0]?.total ?? 0)
+          : Promise.resolve(0),
+        canViewOnline
+          ? listOnlineSessions(app.redis, authUser.tenantId, authUser.isPlatformAdmin).then((s) => s.length)
+          : Promise.resolve(0),
+        canViewLogs
+          ? db
+              .select()
+              .from(infraOperateLog)
+              .where(tenantWhere(infraOperateLog))
+              .orderBy(desc(infraOperateLog.id))
+              .limit(8)
+          : Promise.resolve([]),
+        canViewLogs
+          ? db
+              .select({ day: opDayExpr, total: count() })
+              .from(infraOperateLog)
+              .where(tenantWhere(infraOperateLog, gte(infraOperateLog.createTime, sevenDaysAgo)))
+              .groupBy(opDayExpr)
+          : Promise.resolve([]),
+        canViewLogs
+          ? db
+              .select({ day: loginDayExpr, total: count() })
+              .from(infraLoginLog)
+              .where(tenantWhere(infraLoginLog, gte(infraLoginLog.createTime, sevenDaysAgo)))
+              .groupBy(loginDayExpr)
+          : Promise.resolve([]),
       ]);
 
       const dayBuckets = new Map<string, { operates: number; logins: number }>();
@@ -164,26 +229,24 @@ export const monitorRoutes: FastifyPluginAsyncZod = async (app) => {
         const d = new Date(Date.now() - i * 86400 * 1000).toISOString().slice(0, 10);
         dayBuckets.set(d, { operates: 0, logins: 0 });
       }
-      for (const row of recentOps) {
-        const day = toIso(row.createTime).slice(0, 10);
-        const bucket = dayBuckets.get(day);
-        if (bucket) bucket.operates++;
+      for (const row of opTrendRows) {
+        const bucket = dayBuckets.get(row.day);
+        if (bucket) bucket.operates = Number(row.total);
       }
-      for (const row of recentLogins) {
-        const day = toIso(row.createTime).slice(0, 10);
-        const bucket = dayBuckets.get(day);
-        if (bucket) bucket.logins++;
+      for (const row of loginTrendRows) {
+        const bucket = dayBuckets.get(row.day);
+        if (bucket) bucket.logins = Number(row.total);
       }
 
       return ok({
         counts: {
           users,
           roles,
-          tenants: authUser.isPlatformAdmin ? tenants : 1,
-          configs: authUser.isPlatformAdmin ? configs : 0,
+          tenants,
+          configs,
           files,
-          jobs: authUser.isPlatformAdmin ? jobs : 0,
-          onlineUsers: onlineSessions.length,
+          jobs,
+          onlineUsers,
         },
         recentLogs: recentLogRows.map((r) => ({
           id: r.id,

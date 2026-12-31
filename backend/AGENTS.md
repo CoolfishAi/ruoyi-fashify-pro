@@ -11,7 +11,7 @@ Read root `AGENTS.md` first. This file covers backend invariants under `backend/
 
 - `src/app.ts` seeds `AsyncLocalStorage` (`requestContext`) from header `tenant-id` on each request. `authenticate` in `src/framework/security/auth.ts` overwrites `tenantId`, `userId`, `username`, `deptId`, and `isPlatformAdmin` from verified JWT plus Redis/DB auth context.
 - Tables spreading `tenantColumns` must query via `tenantWhere()` from `src/framework/database/tenant-repository.ts`. Join tables without `deleted` (`sys_user_role`, `sys_user_post`, `sys_role_menu`) cannot use `tenantWhere()`; filter explicitly by `eq(table.tenantId, tenantId)`.
-- Tables spreading `baseColumns` query via `notDeletedWhere()`. Guard platform mutations and platform-only endpoints (`sys_tenant`, `sys_tenant_package`, `sys_menu`, `sys_dict_type`/`sys_dict_data` writes and cache refresh, `infra_config`, `infra_job`, `/infra/codegen/*`, `/infra/monitor/{server,redis}`) with `requirePlatformAdmin()`.
+- Tables spreading `baseColumns` query via `notDeletedWhere()`. Guard platform mutations and platform-only endpoints (`sys_tenant`, `sys_tenant_package`, `sys_menu`, `sys_dict_type`/`sys_dict_data` writes and cache refresh, `infra_config`, all `/infra/job/*` reads and writes, `/infra/codegen/*`, `/infra/monitor/{server,redis}`) with `requirePlatformAdmin()`.
 - Platform super admin is strictly `tenantId === 1 && roles.includes('super_admin')`. Non-platform tenants with missing, disabled, or empty tenant packages fail closed (`allowedMenuIds = []`).
 - Entity tables never hard-delete; update with `softDeleteValues()`. Physical `db.delete(...)` is restricted to join tables and operate-log retention cleanup (`pnpm check:repo` enforces the allowlist).
 - Unique indexes on `sys_user`, `sys_role`, `sys_post`, `sys_dict_type`, `infra_config`, and `infra_job` are full indexes without `WHERE deleted = false`. Soft-deleted rows hold unique keys; `globalErrorHandler` maps PostgreSQL `23505` to HTTP `409`.
@@ -26,8 +26,8 @@ Read root `AGENTS.md` first. This file covers backend invariants under `backend/
 ## Validation, responses, audit, files, and SSE
 
 - Type every route plugin as `FastifyPluginAsyncZod`, declare Zod `params`/`querystring`/`body`/`response` (`okSchema` or `pageSchema`), format dates with `toIso()`, and throw `BizError` for domain rejections.
-- `registerOperateLogHook` in `src/framework/audit/operate-log-hook.ts` logs mutating `/admin-api/*` requests except login and refresh, defaults unauthenticated `tenantId` to `1`, redacts keys listed in `SENSITIVE_KEYS`, and wraps overlong payloads in `{ truncated: true, preview }`. Add any new secret field name to `SENSITIVE_KEYS`.
-- File uploads require `infra:file:create`. Content downloads verify `deleted = false` and emit `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, and `Content-Disposition: attachment` for active MIME types.
+- `registerOperateLogHook` in `src/framework/audit/operate-log-hook.ts` logs mutating `/admin-api/*` requests except login and refresh, defaults unauthenticated `tenantId` to `1`, redacts keys listed in `SENSITIVE_KEYS` case-insensitively across payload and query string, and wraps overlong payloads in `{ truncated: true, preview }`. Add any new secret field name (lowercase) to `SENSITIVE_KEYS`.
+- File uploads require `infra:file:create`. Content downloads verify `deleted = false` and emit `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, and RFC 5987 `Content-Disposition: attachment` for active MIME types.
 - SSE auth uses 30-second one-time Redis tickets (`POST /admin-api/system/notify/sse-ticket`, then `GET /admin-api/system/notify/sse?ticket=...`). Never accept JWTs in query strings.
 
 ## Database seed and tests

@@ -175,11 +175,23 @@
 <script setup lang="ts">
 import { nextTick, onMounted, reactive, ref } from 'vue';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import {
+  deleteAdminApiSystemTenantDelete,
+  deleteAdminApiSystemTenantPackageDelete,
+  getAdminApiSystemMenuSimpleList,
+  getAdminApiSystemTenantPackagePage,
+  getAdminApiSystemTenantPackageSimpleList,
+  getAdminApiSystemTenantPage,
+  postAdminApiSystemTenantCreate,
+  postAdminApiSystemTenantPackageCreate,
+  putAdminApiSystemTenantPackageUpdate,
+  putAdminApiSystemTenantUpdate,
+  unwrapApi,
+} from '@/api';
 import DictTag from '@/components/DictTag.vue';
 import ProPagination from '@/components/ProPagination.vue';
 import TableToolbar from '@/components/TableToolbar.vue';
 import { useTable } from '@/hooks/useTable';
-import http, { type PageData } from '@/utils/request';
 
 defineOptions({ name: 'SystemTenant' });
 
@@ -217,12 +229,21 @@ const packageOptions = ref<Array<{ id: number; name: string }>>([]);
 const menuTree = ref<MenuTreeOpt[]>([]);
 
 const tenantTable = useTable<TenantRow, { name: string }>(
-  (params, signal) => http.get<PageData<TenantRow>>('/system/tenant/page', { ...params, name: params.name || undefined }, { signal }),
+  (params, signal) =>
+    unwrapApi(
+      getAdminApiSystemTenantPage(
+        { pageNo: params.pageNo, pageSize: params.pageSize, name: params.name || undefined },
+        { signal }
+      )
+    ),
   { name: '' }
 );
 
 const pkgTable = useTable<PackageRow, Record<string, never>>(
-  (params, signal) => http.get<PageData<PackageRow>>('/system/tenant/package/page', params, { signal }),
+  (params, signal) =>
+    unwrapApi(
+      getAdminApiSystemTenantPackagePage({ pageNo: params.pageNo, pageSize: params.pageSize }, { signal })
+    ),
   {}
 );
 
@@ -276,15 +297,17 @@ async function submitTenant() {
   try {
     if (tenantForm.id) {
       const { adminUsername: _u, adminPassword: _p, ...payload } = tenantForm;
-      await http.put('/system/tenant/update', payload);
+      await unwrapApi(putAdminApiSystemTenantUpdate(payload));
       ElMessage.success('租户已更新');
     } else {
       const { id: _i, ...rest } = tenantForm;
-      await http.post('/system/tenant/create', {
-        ...rest,
-        adminUsername: rest.adminUsername || undefined,
-        adminPassword: rest.adminPassword || undefined,
-      });
+      await unwrapApi(
+        postAdminApiSystemTenantCreate({
+          ...rest,
+          adminUsername: rest.adminUsername || undefined,
+          adminPassword: rest.adminPassword || undefined,
+        })
+      );
       ElMessage.success('租户已创建');
     }
     tenantDialogOpen.value = false;
@@ -295,7 +318,7 @@ async function submitTenant() {
 }
 
 async function deleteTenant(id: number) {
-  await http.delete('/system/tenant/delete', { id });
+  await unwrapApi(deleteAdminApiSystemTenantDelete({ id }));
   ElMessage.success('删除成功');
   tenantTable.afterDelete();
 }
@@ -335,11 +358,11 @@ async function submitPkg() {
   try {
     const menuIds = (pkgTreeRef.value?.getCheckedKeys() ?? []) as number[];
     if (pkgForm.id) {
-      await http.put('/system/tenant/package/update', { ...pkgForm, menuIds });
+      await unwrapApi(putAdminApiSystemTenantPackageUpdate({ ...pkgForm, menuIds }));
       ElMessage.success('套餐已更新');
     } else {
       const { id: _i, ...payload } = pkgForm;
-      await http.post('/system/tenant/package/create', { ...payload, menuIds });
+      await unwrapApi(postAdminApiSystemTenantPackageCreate({ ...payload, menuIds }));
       ElMessage.success('套餐已创建');
     }
     pkgDialogOpen.value = false;
@@ -351,18 +374,18 @@ async function submitPkg() {
 }
 
 async function deletePkg(id: number) {
-  await http.delete('/system/tenant/package/delete', { id });
+  await unwrapApi(deleteAdminApiSystemTenantPackageDelete({ id }));
   ElMessage.success('删除成功');
   await loadPackages();
   pkgTable.afterDelete();
 }
 
 async function loadPackages() {
-  packageOptions.value = await http.get<Array<{ id: number; name: string }>>('/system/tenant/package/simple-list').catch(() => []);
+  packageOptions.value = await unwrapApi(getAdminApiSystemTenantPackageSimpleList()).catch(() => []);
 }
 
 async function loadMenus() {
-  const flat = await http.get<Array<{ id: number; parentId: number; name: string }>>('/system/menu/simple-list').catch(() => []);
+  const flat = await unwrapApi(getAdminApiSystemMenuSimpleList()).catch(() => []);
   const map = new Map<number, MenuTreeOpt>();
   const roots: MenuTreeOpt[] = [];
   for (const m of flat) map.set(m.id, { ...m, children: [] });

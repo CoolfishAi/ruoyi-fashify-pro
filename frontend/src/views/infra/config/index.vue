@@ -49,7 +49,7 @@
           <el-input v-model="form.key" :disabled="Boolean(form.id)" />
         </el-form-item>
         <el-form-item label="参数值" prop="value">
-          <el-input v-model="form.value" />
+          <el-input v-model="form.value" :placeholder="editingHidden ? '留空则保留原隐藏值' : ''" />
         </el-form-item>
         <el-form-item label="前端可见">
           <el-switch v-model="form.visible" />
@@ -69,10 +69,16 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import {
+  deleteAdminApiInfraConfigDelete,
+  getAdminApiInfraConfigPage,
+  postAdminApiInfraConfigCreate,
+  putAdminApiInfraConfigUpdate,
+  unwrapApi,
+} from '@/api';
 import ProPagination from '@/components/ProPagination.vue';
 import TableToolbar from '@/components/TableToolbar.vue';
 import { useTable } from '@/hooks/useTable';
-import http, { type PageData } from '@/utils/request';
 
 defineOptions({ name: 'InfraConfig' });
 
@@ -89,6 +95,7 @@ interface ConfigRow {
 const showSearch = ref(true);
 const dialogOpen = ref(false);
 const submitting = ref(false);
+const editingHidden = ref(false);
 const formRef = ref<FormInstance>();
 
 const { loading, list, total, query, fetchList, handleSearch, handleReset, afterDelete } = useTable<
@@ -96,15 +103,17 @@ const { loading, list, total, query, fetchList, handleSearch, handleReset, after
   { name: string; key: string; category: string }
 >(
   (params, signal) =>
-    http.get<PageData<ConfigRow>>(
-      '/infra/config/page',
-      {
-        ...params,
-        name: params.name || undefined,
-        key: params.key || undefined,
-        category: params.category || undefined,
-      },
-      { signal }
+    unwrapApi(
+      getAdminApiInfraConfigPage(
+        {
+          pageNo: params.pageNo,
+          pageSize: params.pageSize,
+          name: params.name || undefined,
+          key: params.key || undefined,
+          category: params.category || undefined,
+        },
+        { signal }
+      )
     ),
   { name: '', key: '', category: '' }
 );
@@ -115,11 +124,24 @@ const formRules: FormRules = {
   category: [{ required: true, message: '请输入分类', trigger: 'blur' }],
   name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
   key: [{ required: true, message: '请输入键名', trigger: 'blur' }],
-  value: [{ required: true, message: '请输入值', trigger: 'blur' }],
+  value: [
+    {
+      validator: (_rule, val, cb) => {
+        if (editingHidden.value && !String(val || '').trim()) {
+          cb();
+          return;
+        }
+        if (!String(val || '').trim()) cb(new Error('请输入值'));
+        else cb();
+      },
+      trigger: 'blur',
+    },
+  ],
 };
 
 function resetForm() {
   Object.assign(form, initialForm());
+  editingHidden.value = false;
   formRef.value?.clearValidate();
 }
 
@@ -130,7 +152,11 @@ function openCreate() {
 
 function openEdit(row: ConfigRow) {
   resetForm();
-  Object.assign(form, row);
+  editingHidden.value = !row.visible;
+  Object.assign(form, {
+    ...row,
+    value: row.visible ? row.value : '',
+  });
   dialogOpen.value = true;
 }
 
@@ -140,18 +166,21 @@ async function handleSubmit() {
   submitting.value = true;
   try {
     if (form.id) {
-      await http.put('/infra/config/update', {
-        id: form.id,
-        category: form.category,
-        name: form.name,
-        value: form.value,
-        visible: form.visible,
-        remark: form.remark,
-      });
+      const nextValue = !editingHidden.value || form.value.trim() ? form.value : undefined;
+      await unwrapApi(
+        putAdminApiInfraConfigUpdate({
+          id: form.id,
+          category: form.category,
+          name: form.name,
+          ...(nextValue !== undefined ? { value: nextValue } : {}),
+          visible: form.visible,
+          remark: form.remark,
+        })
+      );
       ElMessage.success('配置已更新');
     } else {
       const { id: _i, ...payload } = form;
-      await http.post('/infra/config/create', payload);
+      await unwrapApi(postAdminApiInfraConfigCreate(payload));
       ElMessage.success('配置已创建');
     }
     dialogOpen.value = false;
@@ -162,7 +191,7 @@ async function handleSubmit() {
 }
 
 async function handleDelete(id: number) {
-  await http.delete('/infra/config/delete', { id });
+  await unwrapApi(deleteAdminApiInfraConfigDelete({ id }));
   ElMessage.success('删除成功');
   afterDelete();
 }

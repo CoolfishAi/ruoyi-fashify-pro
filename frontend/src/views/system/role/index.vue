@@ -133,12 +133,23 @@
 <script setup lang="ts">
 import { nextTick, onMounted, reactive, ref } from 'vue';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import {
+  deleteAdminApiSystemRoleDelete,
+  getAdminApiSystemDeptSimpleList,
+  getAdminApiSystemMenuSimpleList,
+  getAdminApiSystemRoleGet,
+  getAdminApiSystemRolePage,
+  postAdminApiSystemRoleCreate,
+  putAdminApiSystemRoleAssignDataScope,
+  putAdminApiSystemRoleAssignMenu,
+  putAdminApiSystemRoleUpdate,
+  unwrapApi,
+} from '@/api';
 import DictSelect from '@/components/DictSelect.vue';
 import DictTag from '@/components/DictTag.vue';
 import ProPagination from '@/components/ProPagination.vue';
 import TableToolbar from '@/components/TableToolbar.vue';
 import { useTable } from '@/hooks/useTable';
-import http, { type PageData } from '@/utils/request';
 
 defineOptions({ name: 'SystemRole' });
 
@@ -180,10 +191,17 @@ const { loading, list, total, query, fetchList, handleSearch, handleReset, after
   { name: string; code: string; status: number | undefined }
 >(
   (params, signal) =>
-    http.get<PageData<RoleItem>>(
-      '/system/role/page',
-      { ...params, name: params.name || undefined, code: params.code || undefined },
-      { signal }
+    unwrapApi(
+      getAdminApiSystemRolePage(
+        {
+          pageNo: params.pageNo,
+          pageSize: params.pageSize,
+          name: params.name || undefined,
+          code: params.code || undefined,
+          status: params.status,
+        },
+        { signal }
+      )
     ),
   { name: '', code: '', status: undefined }
 );
@@ -230,11 +248,11 @@ async function handleSubmit() {
   submitting.value = true;
   try {
     if (form.id) {
-      await http.put('/system/role/update', form);
+      await unwrapApi(putAdminApiSystemRoleUpdate(form));
       ElMessage.success('角色已更新');
     } else {
       const { id: _i, ...payload } = form;
-      await http.post('/system/role/create', payload);
+      await unwrapApi(postAdminApiSystemRoleCreate(payload));
       ElMessage.success('角色已创建');
     }
     dialogOpen.value = false;
@@ -248,8 +266,8 @@ async function openAssignMenu(row: RoleItem) {
   activeRoleId.value = row.id;
   activeRoleName.value = row.name;
   const [flatMenus, detail] = await Promise.all([
-    http.get<Array<{ id: number; parentId: number; name: string }>>('/system/menu/simple-list'),
-    http.get<RoleItem & { menuIds: number[] }>('/system/role/get', { id: row.id }),
+    unwrapApi(getAdminApiSystemMenuSimpleList()),
+    unwrapApi(getAdminApiSystemRoleGet({ id: row.id })),
   ]);
   menuTree.value = buildTreeFromFlat(flatMenus);
   menuDialogOpen.value = true;
@@ -263,7 +281,7 @@ async function saveAssignMenu() {
     const checked = (menuTreeRef.value?.getCheckedKeys() ?? []) as number[];
     const half = (menuTreeRef.value?.getHalfCheckedKeys() ?? []) as number[];
     const menuIds = [...new Set([...checked, ...half])];
-    await http.put('/system/role/assign-menu', { roleId: activeRoleId.value, menuIds });
+    await unwrapApi(putAdminApiSystemRoleAssignMenu({ roleId: activeRoleId.value, menuIds }));
     ElMessage.success('菜单权限已更新');
     menuDialogOpen.value = false;
   } finally {
@@ -277,7 +295,7 @@ async function openDataScope(row: RoleItem) {
   scopeForm.dataScope = row.dataScope;
   scopeForm.dataScopeDeptIds = row.dataScopeDeptIds ?? [];
   if (deptTree.value.length === 0) {
-    deptTree.value = await http.get<TreeOption[]>('/system/dept/simple-list');
+    deptTree.value = await unwrapApi(getAdminApiSystemDeptSimpleList());
   }
   scopeDialogOpen.value = true;
   await nextTick();
@@ -290,11 +308,13 @@ async function saveDataScope() {
   submitting.value = true;
   try {
     const deptIds = scopeForm.dataScope === 2 ? ((deptTreeRef.value?.getCheckedKeys() ?? []) as number[]) : [];
-    await http.put('/system/role/assign-data-scope', {
-      roleId: activeRoleId.value,
-      dataScope: scopeForm.dataScope ?? 1,
-      dataScopeDeptIds: deptIds,
-    });
+    await unwrapApi(
+      putAdminApiSystemRoleAssignDataScope({
+        roleId: activeRoleId.value,
+        dataScope: scopeForm.dataScope ?? 1,
+        dataScopeDeptIds: deptIds,
+      })
+    );
     ElMessage.success('数据权限已更新');
     scopeDialogOpen.value = false;
     await fetchList();
@@ -304,7 +324,7 @@ async function saveDataScope() {
 }
 
 async function handleDelete(id: number) {
-  await http.delete('/system/role/delete', { id });
+  await unwrapApi(deleteAdminApiSystemRoleDelete({ id }));
   ElMessage.success('删除成功');
   afterDelete();
 }

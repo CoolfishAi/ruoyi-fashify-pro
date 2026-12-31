@@ -84,9 +84,15 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
 import { ElMessage, type UploadRequestOptions } from 'element-plus';
+import {
+  deleteAdminApiInfraFileDelete,
+  getAdminApiInfraFileFolders,
+  getAdminApiInfraFilePage,
+  unwrapApi,
+} from '@/api';
 import ProPagination from '@/components/ProPagination.vue';
 import { useTable } from '@/hooks/useTable';
-import http, { uploadMultipart, type PageData } from '@/utils/request';
+import { uploadMultipart } from '@/utils/request';
 
 defineOptions({ name: 'InfraFile' });
 
@@ -109,14 +115,16 @@ const { loading, list, total, query, fetchList, handleSearch, afterDelete } = us
   { folder: string; name: string }
 >(
   (params, signal) =>
-    http.get<PageData<FileRow>>(
-      '/infra/file/page',
-      {
-        ...params,
-        folder: params.folder === 'all' ? undefined : params.folder,
-        name: params.name || undefined,
-      },
-      { signal }
+    unwrapApi(
+      getAdminApiInfraFilePage(
+        {
+          pageNo: params.pageNo,
+          pageSize: params.pageSize,
+          folder: params.folder === 'all' ? undefined : params.folder,
+          name: params.name || undefined,
+        },
+        { signal }
+      )
     ),
   { folder: 'all', name: '' },
   12
@@ -142,13 +150,13 @@ async function handleUpload(opts: UploadRequestOptions) {
 }
 
 async function handleDelete(id: number) {
-  await http.delete('/infra/file/delete', { id });
+  await unwrapApi(deleteAdminApiInfraFileDelete({ id }));
   ElMessage.success('删除成功');
   afterDelete();
 }
 
 onMounted(async () => {
-  folders.value = await http.get<string[]>('/infra/file/folders').catch(() => folders.value);
+  folders.value = await unwrapApi(getAdminApiInfraFileFolders()).catch(() => folders.value);
   await fetchList();
 });
 </script>

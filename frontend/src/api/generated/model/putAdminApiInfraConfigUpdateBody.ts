@@ -22,7 +22,7 @@ export type PutAdminApiInfraConfigUpdateBody = {
      * @minLength 1
      * @maxLength 512
      */
-  value: string;
+  value?: string;
   visible?: boolean;
   /** @maxLength 500 */
   remark?: string;

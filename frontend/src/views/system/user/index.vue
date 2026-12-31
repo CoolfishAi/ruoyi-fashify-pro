@@ -150,12 +150,25 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules, type UploadRequestOptions } from 'element-plus';
+import {
+  deleteAdminApiSystemUserDelete,
+  getAdminApiSystemDeptSimpleList,
+  getAdminApiSystemPostSimpleList,
+  getAdminApiSystemRoleSimpleList,
+  getAdminApiSystemUserGet,
+  getAdminApiSystemUserPage,
+  postAdminApiSystemUserCreate,
+  putAdminApiSystemUserUpdate,
+  putAdminApiSystemUserUpdatePassword,
+  putAdminApiSystemUserUpdateStatus,
+  unwrapApi,
+} from '@/api';
 import DictSelect from '@/components/DictSelect.vue';
 import ProPagination from '@/components/ProPagination.vue';
 import TableToolbar, { type TableColumnToggle } from '@/components/TableToolbar.vue';
 import { useTable } from '@/hooks/useTable';
 import { usePermissionStore } from '@/store/modules/permission';
-import http, { downloadBlob, uploadMultipart, type PageData } from '@/utils/request';
+import { downloadBlob, uploadMultipart } from '@/utils/request';
 
 defineOptions({ name: 'SystemUser' });
 
@@ -205,14 +218,18 @@ const { loading, list, total, query, fetchList, handleSearch, handleReset, after
   { username: string; mobile: string; status: number | undefined; deptId: number | undefined }
 >(
   (params, signal) =>
-    http.get<PageData<UserItem>>(
-      '/system/user/page',
-      {
-        ...params,
-        username: params.username || undefined,
-        mobile: params.mobile || undefined,
-      },
-      { signal }
+    unwrapApi(
+      getAdminApiSystemUserPage(
+        {
+          pageNo: params.pageNo,
+          pageSize: params.pageSize,
+          username: params.username || undefined,
+          mobile: params.mobile || undefined,
+          status: params.status,
+          deptId: params.deptId,
+        },
+        { signal }
+      )
     ),
   { username: '', mobile: '', status: undefined, deptId: undefined }
 );
@@ -252,7 +269,7 @@ const initialForm = () => ({
   username: '',
   password: '',
   nickname: '',
-  deptId: 1,
+  deptId: undefined as number | undefined,
   mobile: '',
   email: '',
   status: 0,
@@ -285,13 +302,13 @@ function resetForm() {
 
 function openCreate() {
   resetForm();
-  if (query.deptId) form.deptId = query.deptId;
+  form.deptId = query.deptId ?? deptTree.value[0]?.id;
   dialogOpen.value = true;
 }
 
 async function openEdit(id: number) {
   resetForm();
-  const detail = await http.get<UserItem & { roleIds: number[]; postIds: number[] }>('/system/user/get', { id });
+  const detail = await unwrapApi(getAdminApiSystemUserGet({ id }));
   Object.assign(form, {
     id: detail.id,
     username: detail.username,
@@ -310,15 +327,17 @@ async function openEdit(id: number) {
 async function handleSubmit() {
   const valid = await formRef.value?.validate().catch(() => false);
   if (!valid) return;
+  const deptId = form.deptId;
+  if (!deptId) return;
   submitting.value = true;
   try {
     if (form.id) {
       const { password: _p, username: _u, ...payload } = form;
-      await http.put('/system/user/update', payload);
+      await unwrapApi(putAdminApiSystemUserUpdate({ ...payload, deptId }));
       ElMessage.success('用户已更新');
     } else {
       const { id: _i, ...payload } = form;
-      await http.post('/system/user/create', payload);
+      await unwrapApi(postAdminApiSystemUserCreate({ ...payload, deptId }));
       ElMessage.success('用户已创建');
     }
     dialogOpen.value = false;
@@ -330,7 +349,7 @@ async function handleSubmit() {
 
 async function handleToggleStatus(row: UserItem, enabled: boolean) {
   const nextStatus = enabled ? 0 : 1;
-  await http.put('/system/user/update-status', { id: row.id, status: nextStatus });
+  await unwrapApi(putAdminApiSystemUserUpdateStatus({ id: row.id, status: nextStatus }));
   row.status = nextStatus;
   ElMessage.success(enabled ? '已启用用户' : '已停用用户');
 }
@@ -341,7 +360,7 @@ async function openResetPwd(row: UserItem) {
       inputType: 'password',
       inputValidator: (v) => (v && v.length >= 6 ? true : '密码长度至少 6 位'),
     });
-    await http.put('/system/user/update-password', { id: row.id, password: value });
+    await unwrapApi(putAdminApiSystemUserUpdatePassword({ id: row.id, password: value }));
     ElMessage.success('密码已重置');
   } catch {
     // cancelled
@@ -349,7 +368,7 @@ async function openResetPwd(row: UserItem) {
 }
 
 async function handleDelete(id: number) {
-  await http.delete('/system/user/delete', { id });
+  await unwrapApi(deleteAdminApiSystemUserDelete({ id }));
   ElMessage.success('删除成功');
   afterDelete();
 }
@@ -371,9 +390,9 @@ async function handleImportFile(opts: UploadRequestOptions) {
 
 async function loadRefs() {
   const [depts, roles, posts] = await Promise.all([
-    http.get<DeptNode[]>('/system/dept/simple-list').catch(() => []),
-    http.get<Array<{ id: number; name: string }>>('/system/role/simple-list').catch(() => []),
-    http.get<Array<{ id: number; name: string }>>('/system/post/simple-list').catch(() => []),
+    unwrapApi(getAdminApiSystemDeptSimpleList()).catch(() => []),
+    unwrapApi(getAdminApiSystemRoleSimpleList()).catch(() => []),
+    unwrapApi(getAdminApiSystemPostSimpleList()).catch(() => []),
   ]);
   deptTree.value = depts;
   roleOptions.value = roles;

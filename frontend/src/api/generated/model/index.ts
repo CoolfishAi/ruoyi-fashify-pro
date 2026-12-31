@@ -236,6 +236,8 @@ export * from './postAdminApiSystemUserCreate200Data.ts';
 export * from './postAdminApiSystemUserCreateBody.ts';
 export * from './postAdminApiSystemUserImport200.ts';
 export * from './postAdminApiSystemUserImport200Data.ts';
+export * from './postAdminApiSystemUserProfileAvatar200.ts';
+export * from './postAdminApiSystemUserProfileAvatar200Data.ts';
 export * from './putAdminApiInfraConfigUpdate200.ts';
 export * from './putAdminApiInfraConfigUpdateBody.ts';
 export * from './putAdminApiInfraJobUpdate200.ts';

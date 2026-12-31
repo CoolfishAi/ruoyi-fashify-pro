@@ -35,6 +35,7 @@ declare module 'fastify' {
     authUser?: AuthUserContext;
     accessJti?: string;
     requestStartTime?: number;
+    bizErrorCode?: number;
   }
 }
 

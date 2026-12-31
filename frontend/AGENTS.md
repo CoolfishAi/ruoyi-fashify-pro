@@ -7,7 +7,7 @@ Read root `AGENTS.md` first. This file covers frontend invariants under `fronten
 - Import `http`, `uploadMultipart`, `downloadBlob`, and `PageData` from `src/utils/request.ts`. Importing raw `axios` anywhere else in `src/` fails `pnpm lint`.
 - `http.get<T>`, `http.post<T>`, `http.put<T>`, and `http.delete<T>` take one generic type argument (`T`) and unwrap `ApiEnvelope<T>` when `code === 0`. Do not pass legacy 2-argument forms like `request.get<any, T>`.
 - `src/utils/request.ts` attaches `Authorization: Bearer <accessToken>` and `tenant-id`, refreshes expired tokens once via `POST /system/auth/refresh-token`, and on unrecoverable `401` resets all four stores (`auth`, `permission`, `tagsView`, `notify`), clears dynamic routes (`resetDynamicRoutes()`), and redirects to `/login`.
-- OpenAPI types and functions are generated under `src/api/generated` via `orval.config.ts` (`orvalMutator`). Never hand-edit generated files; regenerate with `pnpm --dir frontend gen:api` against running `http://127.0.0.1:3000/docs/json` when backend OpenAPI schemas change. Hand-written calls use `http.<method><T>`.
+- OpenAPI types and functions are generated under `src/api/generated` via `orval.config.ts` (`orvalMutator`) and re-exported with `unwrapApi` from `src/api/index.ts`. Never hand-edit generated files; regenerate with `pnpm --dir frontend gen:api` against running `http://127.0.0.1:3000/docs/json` when backend OpenAPI schemas change. Hand-written calls use `http.<method><T>`.
 
 ## Routing, menus, and permissions
 

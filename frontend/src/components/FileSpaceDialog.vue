@@ -9,7 +9,7 @@
         <el-input v-model="name" placeholder="文件名搜索" clearable style="width: 180px" @keyup.enter="fetchFiles" />
         <el-button @click="fetchFiles">查询</el-button>
       </div>
-      <el-upload :show-file-list="false" :http-request="handleUpload">
+      <el-upload v-hasPermi="'infra:file:create'" :show-file-list="false" :http-request="handleUpload">
         <el-button type="primary">上传新文件</el-button>
       </el-upload>
     </div>
@@ -44,7 +44,8 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import { ElMessage, type UploadRequestOptions } from 'element-plus';
-import http, { uploadMultipart, type PageData } from '@/utils/request';
+import { getAdminApiInfraFileFolders, getAdminApiInfraFilePage, unwrapApi } from '@/api';
+import { uploadMultipart } from '@/utils/request';
 
 export interface FileSpaceItem {
   id: number;
@@ -79,13 +80,15 @@ async function fetchFiles() {
   loading.value = true;
   try {
     const [folderList, page] = await Promise.all([
-      http.get<string[]>('/infra/file/folders'),
-      http.get<PageData<FileSpaceItem>>('/infra/file/page', {
-        pageNo: 1,
-        pageSize: 16,
-        folder: folder.value === 'all' ? undefined : folder.value,
-        name: name.value || undefined,
-      }),
+      unwrapApi(getAdminApiInfraFileFolders()),
+      unwrapApi(
+        getAdminApiInfraFilePage({
+          pageNo: 1,
+          pageSize: 16,
+          folder: folder.value === 'all' ? undefined : folder.value,
+          name: name.value || undefined,
+        })
+      ),
     ]);
     folders.value = folderList;
     files.value = page.list;

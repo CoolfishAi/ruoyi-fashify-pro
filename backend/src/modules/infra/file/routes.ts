@@ -13,7 +13,11 @@ import { ok, pageResult } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, okSchema, pageSchema, toIso } from '@/framework/response/schemas';
 import { authenticate, requirePermission } from '@/framework/security/auth';
-import { getStorageDriver } from '@/framework/storage';
+import {
+  getStorageDriver,
+  signFileContentUrl,
+  verifyFileContentSignature,
+} from '@/framework/storage';
 import { infraFile } from './schema';
 
 const fileItemSchema = z.object({
@@ -63,12 +67,13 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
         .limit(pageSize)
         .offset((pageNo - 1) * pageSize);
 
+      const tenantId = getCurrentTenantId();
       return pageResult(
         rows.map((r) => ({
           id: r.id,
           name: r.name,
           path: r.path,
-          url: r.url,
+          url: signFileContentUrl(r.url, tenantId),
           mimeType: r.mimeType,
           size: r.size,
           storage: r.storage,
@@ -147,7 +152,7 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
         id: created.id,
         name: created.name,
         path: created.path,
-        url: created.url,
+        url: signFileContentUrl(created.url, tenantId),
         mimeType: created.mimeType,
         size: created.size,
         storage: created.storage,
@@ -169,10 +174,31 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
         throw new BizError(400, '无效文件路径', 400);
       }
 
+      let effectiveTenantId: number;
+      if (request.headers.authorization) {
+        await authenticate(request, reply);
+        effectiveTenantId = request.authUser!.tenantId;
+      } else {
+        const q = (request.query ?? {}) as { tid?: string; exp?: string; sig?: string };
+        const tid = Number(q.tid);
+        const exp = Number(q.exp);
+        const sig = typeof q.sig === 'string' ? q.sig : '';
+        if (!verifyFileContentSignature(rawPath, tid, exp, sig)) {
+          return reply.status(401).send({ code: 401, data: null, msg: '未授权访问该文件' });
+        }
+        effectiveTenantId = tid;
+      }
+
       const [meta] = await db
         .select({ mimeType: infraFile.mimeType, name: infraFile.name })
         .from(infraFile)
-        .where(and(eq(infraFile.path, rawPath), eq(infraFile.deleted, false)))
+        .where(
+          and(
+            eq(infraFile.path, rawPath),
+            eq(infraFile.tenantId, effectiveTenantId),
+            eq(infraFile.deleted, false)
+          )
+        )
         .limit(1);
       if (!meta) {
         return reply.status(404).send({ code: 404, data: null, msg: '文件不存在' });
@@ -190,15 +216,25 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
         lowerMime.includes('html') ||
         lowerMime.includes('svg') ||
         lowerMime.includes('javascript') ||
+        lowerMime.includes('ecmascript') ||
         lowerMime.includes('xml');
 
       reply
         .header('Content-Type', isActiveScriptable ? 'application/octet-stream' : contentType)
         .header('X-Content-Type-Options', 'nosniff')
         .header('Content-Security-Policy', "default-src 'none'; sandbox")
-        .header('Cache-Control', 'public, max-age=86400');
+        .header('Cache-Control', 'private, max-age=3600');
       if (isActiveScriptable) {
-        reply.header('Content-Disposition', `attachment; filename="${meta.name.replace(/["\r\n]/g, '_')}"`);
+        const asciiFallback =
+          meta.name
+            .replace(/[^\x20-\x7E]/g, '_')
+            .replace(/["\\;]/g, '_')
+            .trim() || 'download';
+        const encoded = encodeURIComponent(meta.name);
+        reply.header(
+          'Content-Disposition',
+          `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`
+        );
       }
       return reply.send(fileData.buffer);
     }

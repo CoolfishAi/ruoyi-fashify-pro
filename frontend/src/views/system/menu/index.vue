@@ -119,10 +119,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import {
+  deleteAdminApiSystemMenuDelete,
+  getAdminApiSystemMenuList,
+  postAdminApiSystemMenuCreate,
+  putAdminApiSystemMenuUpdate,
+  unwrapApi,
+} from '@/api';
 import DictTag from '@/components/DictTag.vue';
 import IconPicker from '@/components/IconPicker.vue';
 import TableToolbar from '@/components/TableToolbar.vue';
-import http from '@/utils/request';
 
 defineOptions({ name: 'SystemMenu' });
 
@@ -185,7 +191,7 @@ const parentTreeOptions = computed(() => [{ id: 0, name: '顶级目录', childre
 async function fetchList() {
   loading.value = true;
   try {
-    treeData.value = await http.get<MenuRow[]>('/system/menu/list', { name: searchName.value || undefined });
+    treeData.value = await unwrapApi(getAdminApiSystemMenuList({ name: searchName.value || undefined }));
   } finally {
     loading.value = false;
   }
@@ -239,11 +245,11 @@ async function handleSubmit() {
   submitting.value = true;
   try {
     if (form.id) {
-      await http.put('/system/menu/update', form);
+      await unwrapApi(putAdminApiSystemMenuUpdate(form));
       ElMessage.success('菜单已更新');
     } else {
       const { id: _i, ...payload } = form;
-      await http.post('/system/menu/create', payload);
+      await unwrapApi(postAdminApiSystemMenuCreate(payload));
       ElMessage.success('菜单已创建');
     }
     dialogOpen.value = false;
@@ -254,7 +260,7 @@ async function handleSubmit() {
 }
 
 async function handleDelete(id: number) {
-  await http.delete('/system/menu/delete', { id });
+  await unwrapApi(deleteAdminApiSystemMenuDelete({ id }));
   ElMessage.success('删除成功');
   await fetchList();
 }

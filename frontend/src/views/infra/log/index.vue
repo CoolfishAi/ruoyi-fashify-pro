@@ -114,10 +114,11 @@
 
 <script setup lang="ts">
 import { onMounted, ref } from 'vue';
+import { getAdminApiInfraLogLoginPage, getAdminApiInfraLogPage, unwrapApi } from '@/api';
 import ProPagination from '@/components/ProPagination.vue';
 import TableToolbar from '@/components/TableToolbar.vue';
 import { useTable } from '@/hooks/useTable';
-import http, { downloadBlob, type PageData } from '@/utils/request';
+import { downloadBlob } from '@/utils/request';
 
 defineOptions({ name: 'InfraLog' });
 
@@ -150,22 +151,29 @@ const activeLog = ref<OperateLogRow | null>(null);
 
 const opTable = useTable<OperateLogRow, { module: string; username: string; method: string }>(
   (params, signal) =>
-    http.get<PageData<OperateLogRow>>(
-      '/infra/log/page',
-      {
-        ...params,
-        module: params.module || undefined,
-        username: params.username || undefined,
-        method: params.method || undefined,
-      },
-      { signal }
+    unwrapApi(
+      getAdminApiInfraLogPage(
+        {
+          pageNo: params.pageNo,
+          pageSize: params.pageSize,
+          module: params.module || undefined,
+          username: params.username || undefined,
+          method: params.method || undefined,
+        },
+        { signal }
+      )
     ),
   { module: '', username: '', method: '' }
 );
 
 const loginTable = useTable<LoginLogRow, { username: string }>(
   (params, signal) =>
-    http.get<PageData<LoginLogRow>>('/infra/log/login-page', { ...params, username: params.username || undefined }, { signal }),
+    unwrapApi(
+      getAdminApiInfraLogLoginPage(
+        { pageNo: params.pageNo, pageSize: params.pageSize, username: params.username || undefined },
+        { signal }
+      )
+    ),
   { username: '' }
 );
 

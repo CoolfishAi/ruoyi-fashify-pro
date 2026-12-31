@@ -1,5 +1,6 @@
 import router, { registerDynamicRoutes, resetDynamicRoutes } from './index';
 import { useAuthStore } from '@/store/modules/auth';
+import { useNotifyStore } from '@/store/modules/notify';
 import { usePermissionStore } from '@/store/modules/permission';
 import { useTagsViewStore } from '@/store/modules/tagsView';
 
@@ -45,6 +46,8 @@ router.beforeEach(async (to) => {
       } catch {
         authStore.clearLocalState();
         permissionStore.reset();
+        useTagsViewStore().reset();
+        useNotifyStore().reset();
         resetDynamicRoutes();
         return { path: '/login', query: { redirect: to.fullPath } };
       }

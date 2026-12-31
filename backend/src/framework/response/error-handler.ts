@@ -31,6 +31,7 @@ export function globalErrorHandler(
   reply: FastifyReply
 ) {
   if (error instanceof BizError) {
+    request.bizErrorCode = error.code;
     return reply.status(error.statusCode).send(fail(error.code, error.message));
   }
   if (error instanceof ZodError) {
@@ -49,8 +50,8 @@ export function globalErrorHandler(
   if (pgCode === '23503') {
     return reply.status(400).send(fail(400, '关联数据不存在或仍被引用'));
   }
-  if (pgCode === '22P02') {
-    return reply.status(400).send(fail(400, '请求参数格式无效'));
+  if (pgCode === '22P02' || pgCode === '22003') {
+    return reply.status(400).send(fail(400, '请求参数格式或数值范围无效'));
   }
 
   if (error.statusCode === 401) return reply.status(401).send(fail(401, '未登录或登录已过期'));

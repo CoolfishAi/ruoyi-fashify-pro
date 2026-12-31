@@ -9,7 +9,12 @@
       <div class="flex flex-wrap gap-1.5 justify-center mt-3">
         <el-tag v-for="r in profileInfo.roles" :key="r" size="small">{{ r }}</el-tag>
       </div>
-      <el-button class="mt-4" size="small" @click="fileSpaceOpen = true">从文件空间更换头像</el-button>
+      <div class="flex flex-wrap items-center justify-center gap-2 mt-4">
+        <el-upload :show-file-list="false" accept="image/png,image/jpeg,image/webp,image/gif" :http-request="handleAvatarUpload">
+          <el-button size="small" type="primary" :loading="uploadingAvatar">上传头像</el-button>
+        </el-upload>
+        <el-button v-hasPermi="'infra:file:query'" size="small" @click="fileSpaceOpen = true">从文件空间更换头像</el-button>
+      </div>
     </div>
 
     <div class="lg:col-span-2 bg-white dark:bg-slate-900 rounded-xl p-6 shadow-sm border border-slate-200/70 dark:border-slate-800">
@@ -56,14 +61,21 @@
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import { ElMessage, type FormInstance, type FormRules, type UploadRequestOptions } from 'element-plus';
+import {
+  getAdminApiSystemUserProfile,
+  putAdminApiSystemUserProfile,
+  putAdminApiSystemUserProfilePassword,
+  unwrapApi,
+} from '@/api';
 import FileSpaceDialog, { type FileSpaceItem } from '@/components/FileSpaceDialog.vue';
 import { usePermissionStore } from '@/store/modules/permission';
-import http from '@/utils/request';
+import { uploadMultipart } from '@/utils/request';
 
 const permissionStore = usePermissionStore();
 const activeTab = ref('basic');
 const fileSpaceOpen = ref(false);
+const uploadingAvatar = ref(false);
 const savingProfile = ref(false);
 const savingPwd = ref(false);
 const profileRef = ref<FormInstance>();
@@ -92,15 +104,7 @@ const pwdRules: FormRules = {
 };
 
 async function loadProfile() {
-  const data = await http.get<{
-    username: string;
-    nickname: string;
-    deptName: string;
-    mobile: string;
-    email: string;
-    avatar: string;
-    roles: string[];
-  }>('/system/user/profile');
+  const data = await unwrapApi(getAdminApiSystemUserProfile());
   profileInfo.username = data.username;
   profileInfo.deptName = data.deptName;
   profileInfo.roles = data.roles;
@@ -115,12 +119,24 @@ function onAvatarSelect(file: FileSpaceItem) {
   void saveProfile();
 }
 
+async function handleAvatarUpload(opts: UploadRequestOptions) {
+  uploadingAvatar.value = true;
+  try {
+    const res = await uploadMultipart<{ url: string }>('/system/user/profile/avatar', opts.file);
+    profileForm.avatar = res.url;
+    await permissionStore.fetchPermissionInfo();
+    ElMessage.success('头像已更新');
+  } finally {
+    uploadingAvatar.value = false;
+  }
+}
+
 async function saveProfile() {
   const valid = await profileRef.value?.validate().catch(() => false);
   if (!valid) return;
   savingProfile.value = true;
   try {
-    await http.put('/system/user/profile', profileForm);
+    await unwrapApi(putAdminApiSystemUserProfile(profileForm));
     await permissionStore.fetchPermissionInfo();
     ElMessage.success('个人资料已更新');
   } finally {
@@ -133,10 +149,12 @@ async function savePassword() {
   if (!valid) return;
   savingPwd.value = true;
   try {
-    await http.put('/system/user/profile/password', {
-      oldPassword: pwdForm.oldPassword,
-      newPassword: pwdForm.newPassword,
-    });
+    await unwrapApi(
+      putAdminApiSystemUserProfilePassword({
+        oldPassword: pwdForm.oldPassword,
+        newPassword: pwdForm.newPassword,
+      })
+    );
     ElMessage.success('密码修改成功');
     pwdForm.oldPassword = '';
     pwdForm.newPassword = '';

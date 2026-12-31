@@ -30,7 +30,7 @@ export const configRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     '/page',
     {
-      preHandler: [requirePermission('infra:config:query')],
+      preHandler: [requirePlatformAdmin(), requirePermission('infra:config:query')],
       schema: {
         tags: ['参数配置'],
         querystring: z.object({
@@ -132,7 +132,7 @@ export const configRoutes: FastifyPluginAsyncZod = async (app) => {
           id: z.number().int().positive(),
           category: z.string().min(1).max(64).default('system'),
           name: z.string().min(1).max(64),
-          value: z.string().min(1).max(512),
+          value: z.string().min(1).max(512).optional(),
           visible: z.boolean().default(true),
           remark: z.string().max(500).default(''),
         }),
@@ -140,10 +140,15 @@ export const configRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (request) => {
-      const { id, ...body } = request.body;
+      const { id, value, ...rest } = request.body;
+      const updatePayload = {
+        ...rest,
+        ...(value !== undefined ? { value } : {}),
+        ...auditUpdateFields(),
+      };
       const updated = await db
         .update(infraConfig)
-        .set({ ...body, ...auditUpdateFields() })
+        .set(updatePayload)
         .where(notDeletedWhere(infraConfig, eq(infraConfig.id, id)))
         .returning({ id: infraConfig.id });
       if (updated.length === 0) throw new BizError(404, '参数配置不存在', 404);

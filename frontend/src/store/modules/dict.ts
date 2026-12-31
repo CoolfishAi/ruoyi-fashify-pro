@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
-import http from '@/utils/request';
+import { getAdminApiSystemDictDataListByType, unwrapApi } from '@/api';
 
 export interface DictItem {
   id: number;
@@ -22,8 +22,7 @@ export const useDictStore = defineStore('dict', () => {
     const existing = inflight.get(dictType);
     if (existing) return existing;
 
-    const promise = http
-      .get<DictItem[]>('/system/dict/data/list-by-type', { dictType })
+    const promise = unwrapApi(getAdminApiSystemDictDataListByType({ dictType }))
       .then((items) => {
         dictMap.value[dictType] = items;
         return items;

@@ -14,9 +14,11 @@ import { ok, pageResult } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, idOkSchema, okSchema, pageSchema, toIso } from '@/framework/response/schemas';
 import { requirePermission } from '@/framework/security/auth';
-import { DATA_SCOPE, PLATFORM_TENANT_ID, redisKeys, SUPER_ADMIN_ROLE_CODE } from '@/framework/security/constants';
+import { DATA_SCOPE, redisKeys, SUPER_ADMIN_ROLE_CODE } from '@/framework/security/constants';
+import { assertDataScopeWithinCaller } from '@/framework/security/data-scope';
 import { invalidateByPattern } from '@/framework/security/session';
 import { sysDept } from '@/modules/system/dept/schema';
+import { sysMenu } from '@/modules/system/menu/schema';
 import { sysRole, sysRoleMenu } from './schema';
 
 const roleItemSchema = z.object({
@@ -162,9 +164,11 @@ export const roleRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const tenantId = getCurrentTenantId();
-      if (request.body.code === SUPER_ADMIN_ROLE_CODE && tenantId !== PLATFORM_TENANT_ID) {
-        throw new BizError(403, '普通租户禁止创建平台超管角色编码', 403);
+      const authUser = request.authUser!;
+      if (request.body.code === SUPER_ADMIN_ROLE_CODE && !authUser.isPlatformAdmin) {
+        throw new BizError(403, '仅平台管理员可创建超级管理员角色编码', 403);
       }
+      await assertDataScopeWithinCaller(authUser, request.body.dataScope, []);
       const [created] = await db
         .insert(sysRole)
         .values({ ...request.body, tenantId, ...auditCreateFields() })
@@ -192,17 +196,24 @@ export const roleRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const tenantId = getCurrentTenantId();
+      const authUser = request.authUser!;
       const { id, ...body } = request.body;
       const [existing] = await db
         .select()
         .from(sysRole)
         .where(tenantWhere(sysRole, eq(sysRole.id, id)));
       if (!existing) throw new BizError(404, '角色不存在', 404);
-      if (body.code === SUPER_ADMIN_ROLE_CODE && tenantId !== PLATFORM_TENANT_ID) {
-        throw new BizError(403, '普通租户禁止使用平台超管角色编码', 403);
+      if (
+        (existing.code === SUPER_ADMIN_ROLE_CODE || body.code === SUPER_ADMIN_ROLE_CODE) &&
+        !authUser.isPlatformAdmin
+      ) {
+        throw new BizError(403, '仅平台管理员可操作超级管理员角色', 403);
       }
       if (existing.code === SUPER_ADMIN_ROLE_CODE && body.code !== SUPER_ADMIN_ROLE_CODE) {
         throw new BizError(400, '不能修改超级管理员角色编码');
+      }
+      if (existing.code === SUPER_ADMIN_ROLE_CODE && body.status !== 0) {
+        throw new BizError(400, '不能停用超级管理员角色');
       }
 
       await db
@@ -229,20 +240,41 @@ export const roleRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const tenantId = getCurrentTenantId();
+      const authUser = request.authUser!;
       const { roleId, menuIds } = request.body;
       const [role] = await db
         .select()
         .from(sysRole)
         .where(tenantWhere(sysRole, eq(sysRole.id, roleId)));
       if (!role) throw new BizError(404, '角色不存在', 404);
+      if (role.code === SUPER_ADMIN_ROLE_CODE && !authUser.isPlatformAdmin) {
+        throw new BizError(403, '仅平台管理员可修改超级管理员角色菜单', 403);
+      }
 
-      const allowedPackageIds = request.authUser?.allowedMenuIds;
+      const allowedPackageIds = authUser.allowedMenuIds;
       const deduped = [...new Set(menuIds)];
       if (allowedPackageIds) {
         const pkgSet = new Set(allowedPackageIds);
         const invalid = deduped.find((id) => !pkgSet.has(id));
         if (invalid !== undefined) {
           throw new BizError(403, '包含超出租户套餐范围的菜单权限', 403);
+        }
+      }
+
+      if (deduped.length > 0) {
+        const targetMenus = await db
+          .select({ id: sysMenu.id, permission: sysMenu.permission })
+          .from(sysMenu)
+          .where(and(inArray(sysMenu.id, deduped), eq(sysMenu.deleted, false)));
+        if (targetMenus.length !== deduped.length) {
+          throw new BizError(400, '包含无效或已删除的菜单 ID');
+        }
+        if (!authUser.isPlatformAdmin && !authUser.permissions.includes('*:*:*')) {
+          const callerPerms = new Set(authUser.permissions);
+          const escalated = targetMenus.find((m) => m.permission && !callerPerms.has(m.permission));
+          if (escalated) {
+            throw new BizError(403, '不能分配超出自身权限范围的菜单权限', 403);
+          }
         }
       }
 
@@ -278,12 +310,16 @@ export const roleRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const tenantId = getCurrentTenantId();
+      const authUser = request.authUser!;
       const { roleId, dataScope, dataScopeDeptIds } = request.body;
       const [role] = await db
         .select()
         .from(sysRole)
         .where(tenantWhere(sysRole, eq(sysRole.id, roleId)));
       if (!role) throw new BizError(404, '角色不存在', 404);
+      if (role.code === SUPER_ADMIN_ROLE_CODE && !authUser.isPlatformAdmin) {
+        throw new BizError(403, '仅平台管理员可修改超级管理员角色数据权限', 403);
+      }
 
       const cleanDeptIds = dataScope === DATA_SCOPE.CUSTOM ? [...new Set(dataScopeDeptIds)] : [];
       if (cleanDeptIds.length > 0) {
@@ -295,6 +331,7 @@ export const roleRoutes: FastifyPluginAsyncZod = async (app) => {
           throw new BizError(400, '自定义数据权限包含无效或跨租户部门');
         }
       }
+      await assertDataScopeWithinCaller(authUser, dataScope, cleanDeptIds);
 
       await db
         .update(sysRole)

@@ -66,6 +66,16 @@ function generateArtifacts(tableName: string, columns: ColumnMeta[]) {
     '});',
   ].join('\n');
 
+  const hasTimestamp = bizCols.some((c) => c.dataType.includes('timestamp'));
+  const schemaImports = hasTimestamp
+    ? 'booleanOkSchema, idOkSchema, pageSchema, toIso'
+    : 'booleanOkSchema, idOkSchema, pageSchema';
+  const authImports = hasTenant ? 'requirePermission' : 'requirePermission, requirePlatformAdmin';
+  const mutationGuard = (action: string) =>
+    hasTenant
+      ? `[requirePermission('${permPrefix}:${action}')]`
+      : `[requirePlatformAdmin(), requirePermission('${permPrefix}:${action}')]`;
+
   const routeCode = [
     `import { count, desc, eq } from 'drizzle-orm';`,
     `import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';`,
@@ -73,8 +83,8 @@ function generateArtifacts(tableName: string, columns: ColumnMeta[]) {
     `import { db } from '@/framework/database';`,
     `import { auditCreateFields, auditUpdateFields, ${hasTenant ? 'tenantWhere' : 'notDeletedWhere'}, softDeleteValues } from '@/framework/database/tenant-repository';`,
     `import { ok, pageResult } from '@/framework/response';`,
-    `import { booleanOkSchema, idOkSchema, pageSchema, toIso } from '@/framework/response/schemas';`,
-    `import { requirePermission, requirePlatformAdmin } from '@/framework/security/auth';`,
+    `import { ${schemaImports} } from '@/framework/response/schemas';`,
+    `import { ${authImports} } from '@/framework/security/auth';`,
     `import { ${varName} } from './schema';`,
     '',
     `const itemSchema = z.object({`,
@@ -102,7 +112,7 @@ function generateArtifacts(tableName: string, columns: ColumnMeta[]) {
     `  });`,
     '',
     `  app.post('/create', {`,
-    `    preHandler: [requirePermission('${permPrefix}:create')],`,
+    `    preHandler: ${mutationGuard('create')},`,
     `    schema: { tags: ['${pascalName}'], body: itemSchema.omit({ id: true }), response: { 200: idOkSchema } },`,
     `  }, async (request) => {`,
     `    const [created] = await db.insert(${varName}).values({ ...request.body, ...auditCreateFields() }).returning({ id: ${varName}.id });`,
@@ -110,7 +120,7 @@ function generateArtifacts(tableName: string, columns: ColumnMeta[]) {
     `  });`,
     '',
     `  app.put('/update', {`,
-    `    preHandler: [requirePermission('${permPrefix}:update')],`,
+    `    preHandler: ${mutationGuard('update')},`,
     `    schema: { tags: ['${pascalName}'], body: itemSchema, response: { 200: booleanOkSchema } },`,
     `  }, async (request) => {`,
     `    const { id, ...body } = request.body;`,
@@ -119,7 +129,7 @@ function generateArtifacts(tableName: string, columns: ColumnMeta[]) {
     `  });`,
     '',
     `  app.delete('/delete', {`,
-    `    preHandler: [requirePermission('${permPrefix}:delete')],`,
+    `    preHandler: ${mutationGuard('delete')},`,
     `    schema: { tags: ['${pascalName}'], querystring: z.object({ id: z.coerce.number().int().positive() }), response: { 200: booleanOkSchema } },`,
     `  }, async (request) => {`,
     `    await db.update(${varName}).set(softDeleteValues()).where(${hasTenant ? 'tenantWhere' : 'notDeletedWhere'}(${varName}, eq(${varName}.id, request.query.id)));`,
@@ -147,10 +157,10 @@ function generateArtifacts(tableName: string, columns: ColumnMeta[]) {
     `import ProPagination from '@/components/ProPagination.vue';`,
     `import TableToolbar from '@/components/TableToolbar.vue';`,
     `import { useTable } from '@/hooks/useTable';`,
-    `import { apiRequest } from '@/utils/request';`,
+    `import http, { type PageData } from '@/utils/request';`,
     '',
     `const { loading, list, total, query, fetchList } = useTable<Record<string, unknown>, Record<string, never>>(`,
-    `  (params) => apiRequest({ url: '/biz/${routePrefix}/page', method: 'GET', params }),`,
+    `  (params) => http.get<PageData<Record<string, unknown>>>('/biz/${routePrefix}/page', params),`,
     `  {}`,
     `);`,
     `function openCreate() { /* open dialog */ }`,

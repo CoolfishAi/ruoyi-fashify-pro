@@ -6,6 +6,7 @@
  */
 import type {
   GetAdminApiSystemUserProfile200,
+  PostAdminApiSystemUserProfileAvatar200,
   PutAdminApiSystemUserProfile200,
   PutAdminApiSystemUserProfileBody,
   PutAdminApiSystemUserProfilePassword200,
@@ -36,6 +37,14 @@ type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
     },
       options);
     }
+  export const postAdminApiSystemUserProfileAvatar = (
+
+ options?: SecondParameter<typeof orvalMutator<PostAdminApiSystemUserProfileAvatar200>>,) => {
+      return orvalMutator<PostAdminApiSystemUserProfileAvatar200>(
+      {url: `/admin-api/system/user/profile/avatar`, method: 'POST'
+    },
+      options);
+    }
   export const putAdminApiSystemUserProfilePassword = (
     putAdminApiSystemUserProfilePasswordBody: PutAdminApiSystemUserProfilePasswordBody,
  options?: SecondParameter<typeof orvalMutator<PutAdminApiSystemUserProfilePassword200>>,) => {
@@ -48,4 +57,5 @@ type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
     }
   export type GetAdminApiSystemUserProfileResult = NonNullable<Awaited<ReturnType<typeof getAdminApiSystemUserProfile>>>
 export type PutAdminApiSystemUserProfileResult = NonNullable<Awaited<ReturnType<typeof putAdminApiSystemUserProfile>>>
+export type PostAdminApiSystemUserProfileAvatarResult = NonNullable<Awaited<ReturnType<typeof postAdminApiSystemUserProfileAvatar>>>
 export type PutAdminApiSystemUserProfilePasswordResult = NonNullable<Awaited<ReturnType<typeof putAdminApiSystemUserProfilePassword>>>

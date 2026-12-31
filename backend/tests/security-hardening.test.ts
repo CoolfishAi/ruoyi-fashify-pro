@@ -2,10 +2,13 @@ import 'dotenv/config';
 import { eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { buildApp } from '@/app';
+import { buildApp, resolveTrustProxy } from '@/app';
 import { db } from '@/framework/database';
 import { DATA_SCOPE, redisKeys } from '@/framework/security/constants';
+import { getStorageDriver } from '@/framework/storage';
 import { infraConfig } from '@/modules/infra/config/schema';
+import { infraFile } from '@/modules/infra/file/schema';
+import { infraOperateLog } from '@/modules/infra/log/schema';
 import { sysDept } from '@/modules/system/dept/schema';
 import { sysRole, sysRoleMenu } from '@/modules/system/role/schema';
 import { sysUser, sysUserRole } from '@/modules/system/user/schema';
@@ -266,6 +269,51 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
       headers: { Authorization: `Bearer ${sessC.accessToken}` },
     });
     expect(checkC.statusCode).toBe(401);
+
+    const refreshC = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/auth/refresh-token',
+      payload: { refreshToken: sessC.refreshToken },
+    });
+    expect(refreshC.statusCode).toBe(401);
+
+    // Re-enable, log in fresh, and verify DELETE /user/delete revokes access + refresh tokens
+    await app.inject({
+      method: 'PUT',
+      url: '/admin-api/system/user/update-status',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { id: dept2UserId, status: 0 },
+    });
+    const sessD = (
+      await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { 'tenant-id': '1' },
+        payload: { username: dept2Username, password: 'ResetPassword789' },
+      })
+    ).json().data;
+    expect(sessD.accessToken).toBeTruthy();
+
+    const delUserRes = await app.inject({
+      method: 'DELETE',
+      url: `/admin-api/system/user/delete?id=${dept2UserId}`,
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(delUserRes.statusCode).toBe(200);
+
+    const checkD = await app.inject({
+      method: 'GET',
+      url: '/admin-api/system/user/profile',
+      headers: { Authorization: `Bearer ${sessD.accessToken}` },
+    });
+    expect(checkD.statusCode).toBe(401);
+
+    const refreshD = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/auth/refresh-token',
+      payload: { refreshToken: sessD.refreshToken },
+    });
+    expect(refreshD.statusCode).toBe(401);
   });
 
   it('enforces math captcha when enabled and rejects replay', async () => {
@@ -365,5 +413,428 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
     expect(success.json().data.status).toBe(0);
     // Lock must be released after completion
     expect(await app.redis.get(lockKey)).toBeNull();
+  });
+
+  it('publishes job sync event over Redis Pub/Sub when job status updates', async () => {
+    const sub = app.redis.duplicate();
+    try {
+      await sub.subscribe(redisKeys.jobSyncChannel());
+      const received = new Promise<{ jobId: number }>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for job sync Pub/Sub message')), 3000);
+        sub.on('message', (_channel, raw) => {
+          clearTimeout(timer);
+          resolve(JSON.parse(raw) as { jobId: number });
+        });
+      });
+
+      const updateRes = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/infra/job/update-status',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { id: 1, status: 1 },
+      });
+      expect(updateRes.statusCode).toBe(200);
+
+      const event = await received;
+      expect(event.jobId).toBe(1);
+    } finally {
+      await sub.quit().catch(() => {});
+    }
+  });
+
+  it('parses TRUST_PROXY safely and trusts only 1 hop by default', async () => {
+    const defaultFn = resolveTrustProxy(undefined);
+    expect(typeof defaultFn).toBe('function');
+    if (typeof defaultFn === 'function') {
+      expect(defaultFn('10.0.0.2', 0)).toBe(true);
+      expect(defaultFn('203.0.113.5', 1)).toBe(false);
+    }
+    expect(resolveTrustProxy('false')).toBe(false);
+    expect(resolveTrustProxy('0')).toBe(false);
+    expect(resolveTrustProxy('true')).toBe(true);
+    const twoHopFn = resolveTrustProxy('2');
+    expect(typeof twoHopFn).toBe('function');
+    if (typeof twoHopFn === 'function') {
+      expect(twoHopFn('10.0.0.2', 0)).toBe(true);
+      expect(twoHopFn('203.0.113.5', 1)).toBe(true);
+      expect(twoHopFn('1.1.1.1', 2)).toBe(false);
+    }
+    expect(resolveTrustProxy('127.0.0.1')).toBe('127.0.0.1');
+
+    const Fastify = (await import('fastify')).default;
+    const probe1 = Fastify({ trustProxy: resolveTrustProxy(undefined) });
+    probe1.get('/ip', async (req) => ({ ip: req.ip }));
+    const res1 = await probe1.inject({
+      method: 'GET',
+      url: '/ip',
+      remoteAddress: '10.0.0.2',
+      headers: { 'x-forwarded-for': '1.1.1.1, 203.0.113.5' },
+    });
+    expect(res1.json().ip).toBe('203.0.113.5');
+    await probe1.close();
+
+    const probe2 = Fastify({ trustProxy: resolveTrustProxy('2') });
+    probe2.get('/ip', async (req) => ({ ip: req.ip }));
+    const res2 = await probe2.inject({
+      method: 'GET',
+      url: '/ip',
+      remoteAddress: '10.0.0.2',
+      headers: { 'x-forwarded-for': '1.1.1.1, 203.0.113.5' },
+    });
+    expect(res2.json().ip).toBe('1.1.1.1');
+    await probe2.close();
+  });
+
+  it('serves non-ASCII active HTML uploads with RFC 5987 attachment header instead of 500', async () => {
+    const boundary = '----RuoYiUnicodeFileTest';
+    const body = Buffer.from(
+      [
+        `--${boundary}`,
+        'Content-Disposition: form-data; name="file"; filename="测试.html"',
+        'Content-Type: text/html',
+        '',
+        '<script>alert(1)</script>',
+        `--${boundary}--`,
+        '',
+      ].join('\r\n')
+    );
+
+    const uploadRes = await app.inject({
+      method: 'POST',
+      url: '/admin-api/infra/file/upload?folder=default',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'content-type': `multipart/form-data; boundary=${boundary}`,
+      },
+      payload: body,
+    });
+    expect(uploadRes.statusCode).toBe(200);
+    const uploaded = uploadRes.json().data as { id: number; url: string };
+
+    try {
+      const dlRes = await app.inject({ method: 'GET', url: uploaded.url });
+      expect(dlRes.statusCode).toBe(200);
+      expect(dlRes.headers['content-type']).toBe('application/octet-stream');
+      expect(dlRes.headers['x-content-type-options']).toBe('nosniff');
+      expect(dlRes.headers['content-security-policy']).toContain('sandbox');
+      expect(String(dlRes.headers['content-disposition'])).toContain("filename*=UTF-8''");
+    } finally {
+      await app.inject({
+        method: 'DELETE',
+        url: `/admin-api/infra/file/delete?id=${uploaded.id}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      await db.delete(infraFile).where(eq(infraFile.id, uploaded.id));
+    }
+  });
+
+  it('blocks self-role escalation, out-of-scope dept create, admin status tamper, and non-platform job reads', async () => {
+    // Restore dept2UserId (status=0, deleted=false) and grant create/update/job:query menus under DEPT scope
+    await db.update(sysUser).set({ status: 0, deleted: false }).where(eq(sysUser.id, dept2UserId));
+    await app.inject({
+      method: 'PUT',
+      url: '/admin-api/system/role/assign-data-scope',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { roleId: scopeRoleId, dataScope: DATA_SCOPE.DEPT, dataScopeDeptIds: [] },
+    });
+    await app.inject({
+      method: 'PUT',
+      url: '/admin-api/system/role/assign-menu',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { roleId: scopeRoleId, menuIds: [1, 2, 10, 101, 102, 23] },
+    });
+    await app.inject({
+      method: 'PUT',
+      url: '/admin-api/system/user/update-password',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { id: dept2UserId, password: 'Password123' },
+    });
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/auth/login',
+      headers: { 'tenant-id': '1' },
+      payload: { username: dept2Username, password: 'Password123' },
+    });
+    const scopedToken = loginRes.json().data.accessToken as string;
+
+    const outOfScopeCreate = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/user/create',
+      headers: { Authorization: `Bearer ${scopedToken}` },
+      payload: { username: `oos_${suffix}`, password: 'Password123', nickname: 'OOS', deptId: 3 },
+    });
+    expect(outOfScopeCreate.statusCode).toBe(403);
+
+    const selfAssign = await app.inject({
+      method: 'PUT',
+      url: '/admin-api/system/user/assign-role',
+      headers: { Authorization: `Bearer ${scopedToken}` },
+      payload: { userId: dept2UserId, roleIds: [1] },
+    });
+    expect(selfAssign.statusCode).toBe(403);
+
+    const tamperAdminStatus = await app.inject({
+      method: 'PUT',
+      url: '/admin-api/system/user/update-status',
+      headers: { Authorization: `Bearer ${scopedToken}` },
+      payload: { id: 1, status: 1 },
+    });
+    expect(tamperAdminStatus.statusCode).toBe(403);
+
+    const jobRead = await app.inject({
+      method: 'GET',
+      url: '/admin-api/infra/job/page',
+      headers: { Authorization: `Bearer ${scopedToken}` },
+    });
+    expect(jobRead.statusCode).toBe(403);
+  });
+
+  it('generates clean codegen previews without unused imports or legacy apiRequest', async () => {
+    const postPreview = await app.inject({
+      method: 'GET',
+      url: '/admin-api/infra/codegen/preview?tableName=sys_post',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(postPreview.statusCode).toBe(200);
+    const postFiles = postPreview.json().data.files as Array<{ filename: string; content: string }>;
+    const postRoutes = postFiles.find((f) => f.filename.endsWith('/routes.ts'))!.content;
+    const postVue = postFiles.find((f) => f.filename.endsWith('/index.vue'))!.content;
+    expect(postRoutes).not.toContain('requirePlatformAdmin');
+    expect(postRoutes).not.toContain('toIso');
+    expect(postVue).toContain('http.get<PageData<Record<string, unknown>>>');
+    expect(postVue).not.toContain('apiRequest');
+
+    const cfgPreview = await app.inject({
+      method: 'GET',
+      url: '/admin-api/infra/codegen/preview?tableName=infra_config',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(cfgPreview.statusCode).toBe(200);
+    const cfgRoutes = (cfgPreview.json().data.files as Array<{ filename: string; content: string }>).find((f) =>
+      f.filename.endsWith('/routes.ts')
+    )!.content;
+    expect(cfgRoutes).toContain('requirePlatformAdmin()');
+  });
+
+  it('enforces signed/authenticated tenant-scoped file serving and private cache headers', async () => {
+    const boundary = '----SecFileBoundary';
+    const content = 'Tenant1 secret document';
+    const payload = [
+      `--${boundary}`,
+      'Content-Disposition: form-data; name="file"; filename="secret.txt"',
+      'Content-Type: text/plain',
+      '',
+      content,
+      `--${boundary}--`,
+      '',
+    ].join('\r\n');
+
+    const uploadRes = await app.inject({
+      method: 'POST',
+      url: '/admin-api/infra/file/upload?folder=document',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'content-type': `multipart/form-data; boundary=${boundary}`,
+      },
+      payload,
+    });
+    expect(uploadRes.statusCode).toBe(200);
+    const file = uploadRes.json().data as { id: number; path: string; url: string };
+
+    try {
+      const unsignedRes = await app.inject({
+        method: 'GET',
+        url: `/admin-api/infra/file/content/${file.path}`,
+      });
+      expect(unsignedRes.statusCode).toBe(401);
+
+      const tamperedRes = await app.inject({
+        method: 'GET',
+        url: file.url.replace(/tid=1/, 'tid=2'),
+      });
+      expect(tamperedRes.statusCode).toBe(401);
+
+      const signedRes = await app.inject({ method: 'GET', url: file.url });
+      expect(signedRes.statusCode).toBe(200);
+      expect(signedRes.body).toBe(content);
+      expect(signedRes.headers['cache-control']).toContain('private');
+    } finally {
+      await app.inject({
+        method: 'DELETE',
+        url: `/admin-api/infra/file/delete?id=${file.id}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      await db.delete(infraFile).where(eq(infraFile.id, file.id));
+    }
+  });
+
+  it('blocks role super_admin tampering, privilege escalation, non-id=1 platform admin takeover, and unpermitted overview log leakage', async () => {
+    const delRoleRes = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/role/create',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { name: `DelRole_${suffix}`, code: `del_${suffix}`, sort: 20, status: 0, dataScope: DATA_SCOPE.DEPT },
+    });
+    const delRoleId = delRoleRes.json().data.id as number;
+    await app.inject({
+      method: 'PUT',
+      url: '/admin-api/system/role/assign-menu',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { roleId: delRoleId, menuIds: [1, 10, 102, 11, 112] },
+    });
+
+    const [delUserRes, secondAdminRes] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/admin-api/system/user/create',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { username: `del_u_${suffix}`, password: 'Password123', nickname: 'Delegated', deptId: 2, roleIds: [delRoleId] },
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/admin-api/system/user/create',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { username: `admin2_${suffix}`, password: 'Password123', nickname: 'Second Admin', deptId: 2, roleIds: [1] },
+      }),
+    ]);
+    const delUserId = delUserRes.json().data.id as number;
+    const secondAdminId = secondAdminRes.json().data.id as number;
+
+    try {
+      const delLogin = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { 'tenant-id': '1' },
+        payload: { username: `del_u_${suffix}`, password: 'Password123' },
+      });
+      const delToken = delLogin.json().data.accessToken as string;
+
+      const disableSuper = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/role/update',
+        headers: { Authorization: `Bearer ${delToken}` },
+        payload: { id: 1, name: '超级管理员', code: 'super_admin', sort: 1, status: 1 },
+      });
+      expect(disableSuper.statusCode).toBe(403);
+
+      const escMenu = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/role/assign-menu',
+        headers: { Authorization: `Bearer ${delToken}` },
+        payload: { roleId: delRoleId, menuIds: [1, 16, 161] },
+      });
+      expect(escMenu.statusCode).toBe(403);
+
+      const escScope = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/role/assign-data-scope',
+        headers: { Authorization: `Bearer ${delToken}` },
+        payload: { roleId: delRoleId, dataScope: DATA_SCOPE.ALL, dataScopeDeptIds: [] },
+      });
+      expect(escScope.statusCode).toBe(403);
+
+      const takeover = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/user/update-password',
+        headers: { Authorization: `Bearer ${delToken}` },
+        payload: { id: secondAdminId, password: 'HijackedPassword1' },
+      });
+      expect(takeover.statusCode).toBe(403);
+
+      const [menuListRes, cfgPageRes, overviewRes] = await Promise.all([
+        app.inject({ method: 'GET', url: '/admin-api/system/menu/list', headers: { Authorization: `Bearer ${delToken}` } }),
+        app.inject({ method: 'GET', url: '/admin-api/infra/config/page', headers: { Authorization: `Bearer ${delToken}` } }),
+        app.inject({ method: 'GET', url: '/admin-api/infra/monitor/overview', headers: { Authorization: `Bearer ${delToken}` } }),
+      ]);
+      expect(menuListRes.statusCode).toBe(403);
+      expect(cfgPageRes.statusCode).toBe(403);
+      expect(overviewRes.statusCode).toBe(200);
+      expect(overviewRes.json().data.recentLogs).toEqual([]);
+
+      const avBoundary = '----AvatarBoundary';
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const avPayload = Buffer.concat([
+        Buffer.from(
+          `--${avBoundary}\r\nContent-Disposition: form-data; name="file"; filename="av.png"\r\nContent-Type: image/png\r\n\r\n`
+        ),
+        pngBytes,
+        Buffer.from(`\r\n--${avBoundary}--\r\n`),
+      ]);
+      const avRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/user/profile/avatar',
+        headers: {
+          Authorization: `Bearer ${delToken}`,
+          'content-type': `multipart/form-data; boundary=${avBoundary}`,
+        },
+        payload: avPayload,
+      });
+      expect(avRes.statusCode).toBe(200);
+      expect(avRes.json().data.url).toContain('sig=');
+      const avPath = (avRes.json().data.url as string).split('/content/')[1].split('?')[0];
+      await db.delete(infraFile).where(eq(infraFile.path, avPath));
+      await getStorageDriver().remove(avPath);
+    } finally {
+      await db.delete(sysUserRole).where(inArray(sysUserRole.userId, [delUserId, secondAdminId]));
+      await db.delete(sysUser).where(inArray(sysUser.id, [delUserId, secondAdminId]));
+      await db.delete(sysRoleMenu).where(eq(sysRoleMenu.roleId, delRoleId));
+      await db.delete(sysRole).where(eq(sysRole.id, delRoleId));
+    }
+  });
+
+  it('revokes paired refresh token on logout without body, redacts hidden config in audit log, and preserves hidden value on edit', async () => {
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/auth/login',
+      headers: { 'tenant-id': '1' },
+      payload: { username: 'admin', password: 'admin123' },
+    });
+    const { accessToken, refreshToken } = loginRes.json().data as { accessToken: string; refreshToken: string };
+    const logoutRes = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/auth/logout',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    expect(logoutRes.statusCode).toBe(200);
+    const refreshAfterLogout = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/auth/refresh-token',
+      payload: { refreshToken },
+    });
+    expect(refreshAfterLogout.statusCode).toBe(401);
+
+    const secretKey = `sec.secret.${suffix}`;
+    const secretVal = `TOP_SECRET_${suffix}`;
+    const cfgCreate = await app.inject({
+      method: 'POST',
+      url: '/admin-api/infra/config/create',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { category: 'security', name: 'Secret Key', key: secretKey, value: secretVal, visible: false, remark: 'v1' },
+    });
+    expect(cfgCreate.statusCode).toBe(200);
+    const cfgId = cfgCreate.json().data.id as number;
+
+    try {
+      const cfgUpdate = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/infra/config/update',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { id: cfgId, category: 'security', name: 'Secret Key Renamed', visible: false, remark: 'v2' },
+      });
+      expect(cfgUpdate.statusCode).toBe(200);
+
+      const [stored] = await db.select().from(infraConfig).where(eq(infraConfig.id, cfgId));
+      expect(stored.value).toBe(secretVal);
+      expect(stored.remark).toBe('v2');
+
+      const logs = await db
+        .select({ detail: infraOperateLog.detail })
+        .from(infraOperateLog)
+        .where(eq(infraOperateLog.module, 'infra/config'));
+      expect(logs.some((l) => l.detail.includes(secretVal))).toBe(false);
+    } finally {
+      await db.delete(infraConfig).where(eq(infraConfig.id, cfgId));
+    }
   });
 });

@@ -104,12 +104,22 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import {
+  deleteAdminApiInfraJobDelete,
+  getAdminApiInfraJobHandlers,
+  getAdminApiInfraJobLogPage,
+  getAdminApiInfraJobPage,
+  postAdminApiInfraJobCreate,
+  postAdminApiInfraJobTrigger,
+  putAdminApiInfraJobUpdate,
+  putAdminApiInfraJobUpdateStatus,
+  unwrapApi,
+} from '@/api';
 import DictSelect from '@/components/DictSelect.vue';
 import ProPagination from '@/components/ProPagination.vue';
 import TableToolbar from '@/components/TableToolbar.vue';
 import { useTable } from '@/hooks/useTable';
 import { usePermissionStore } from '@/store/modules/permission';
-import http, { type PageData } from '@/utils/request';
 
 defineOptions({ name: 'InfraJob' });
 
@@ -141,7 +151,18 @@ const { loading, list, total, query, fetchList, handleSearch, handleReset, after
   JobRow,
   { name: string; status: number | undefined }
 >(
-  (params, signal) => http.get<PageData<JobRow>>('/infra/job/page', { ...params, name: params.name || undefined }, { signal }),
+  (params, signal) =>
+    unwrapApi(
+      getAdminApiInfraJobPage(
+        {
+          pageNo: params.pageNo,
+          pageSize: params.pageSize,
+          name: params.name || undefined,
+          status: params.status,
+        },
+        { signal }
+      )
+    ),
   { name: '', status: undefined }
 );
 
@@ -175,11 +196,11 @@ async function handleSubmit() {
   submitting.value = true;
   try {
     if (form.id) {
-      await http.put('/infra/job/update', form);
+      await unwrapApi(putAdminApiInfraJobUpdate(form));
       ElMessage.success('任务已更新');
     } else {
       const { id: _i, ...payload } = form;
-      await http.post('/infra/job/create', payload);
+      await unwrapApi(postAdminApiInfraJobCreate(payload));
       ElMessage.success('任务已创建');
     }
     dialogOpen.value = false;
@@ -191,18 +212,18 @@ async function handleSubmit() {
 
 async function toggleStatus(row: JobRow, enabled: boolean) {
   const nextStatus = enabled ? 0 : 1;
-  await http.put('/infra/job/update-status', { id: row.id, status: nextStatus });
+  await unwrapApi(putAdminApiInfraJobUpdateStatus({ id: row.id, status: nextStatus }));
   row.status = nextStatus;
   ElMessage.success(enabled ? '任务已启动' : '任务已暂停');
 }
 
 async function triggerOnce(row: JobRow) {
-  const res = await http.post<{ status: number; duration: number; result: string }>('/infra/job/trigger', { id: row.id });
+  const res = await unwrapApi(postAdminApiInfraJobTrigger({ id: row.id }));
   ElMessage.success(`执行完成 (${res.duration}ms): ${res.result}`);
 }
 
 async function handleDelete(id: number) {
-  await http.delete('/infra/job/delete', { id });
+  await unwrapApi(deleteAdminApiInfraJobDelete({ id }));
   ElMessage.success('删除成功');
   afterDelete();
 }
@@ -217,7 +238,7 @@ async function openLogs(row: JobRow) {
   logDrawerOpen.value = true;
   logLoading.value = true;
   try {
-    const res = await http.get<PageData<JobLogRow>>('/infra/job/log/page', { jobId: row.id, pageNo: 1, pageSize: 30 });
+    const res = await unwrapApi(getAdminApiInfraJobLogPage({ jobId: row.id, pageNo: 1, pageSize: 30 }));
     logList.value = res.list;
   } finally {
     logLoading.value = false;
@@ -225,7 +246,7 @@ async function openLogs(row: JobRow) {
 }
 
 onMounted(async () => {
-  handlers.value = await http.get<Array<{ name: string; label: string }>>('/infra/job/handlers').catch(() => []);
+  handlers.value = await unwrapApi(getAdminApiInfraJobHandlers()).catch(() => []);
   await fetchList();
 });
 </script>

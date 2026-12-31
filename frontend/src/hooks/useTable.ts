@@ -24,14 +24,26 @@ export function useTable<TItem, TFilter extends Record<string, unknown>>(
 
   async function fetchList() {
     if (controller) controller.abort();
-    controller = new AbortController();
+    const current = new AbortController();
+    controller = current;
     loading.value = true;
     try {
-      const res = await fetcher({ ...query } as TFilter & BasePageQuery, controller.signal);
+      const res = await fetcher({ ...query } as TFilter & BasePageQuery, current.signal);
+      if (current.signal.aborted) return;
       list.value = res.list as TItem[];
       total.value = res.total;
+    } catch (err) {
+      if (
+        current.signal.aborted ||
+        (err && typeof err === 'object' && 'code' in err && (err as { code?: string }).code === 'ERR_CANCELED')
+      ) {
+        return;
+      }
+      throw err;
     } finally {
-      loading.value = false;
+      if (controller === current) {
+        loading.value = false;
+      }
     }
   }
 

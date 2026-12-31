@@ -135,7 +135,7 @@ class JobScheduler {
   async syncJob(jobId: number, redis?: Redis) {
     await this.enqueueReload(jobId);
     const client = redis ?? this.redis;
-    if (client && process.env.NODE_ENV !== 'test') {
+    if (client) {
       await client.publish(redisKeys.jobSyncChannel(), JSON.stringify({ jobId })).catch(() => {});
     }
   }

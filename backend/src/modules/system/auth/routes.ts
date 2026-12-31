@@ -9,6 +9,7 @@ import { ok } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, okSchema } from '@/framework/response/schemas';
 import { authenticate, type JwtAccessPayload, type JwtRefreshPayload } from '@/framework/security/auth';
+import { redisKeys } from '@/framework/security/constants';
 import {
   checkLoginLock,
   clearLoginFailure,
@@ -16,6 +17,7 @@ import {
   createMathCaptcha,
   isTokenBlacklisted,
   loadUserAuthContext,
+  type OnlineSessionInfo,
   parseDurationToSeconds,
   recordLoginFailure,
   revokeAccessSession,
@@ -23,6 +25,7 @@ import {
   storeSession,
   verifyMathCaptcha,
 } from '@/framework/security/session';
+import { signFileContentUrl } from '@/framework/storage';
 import { buildTree } from '@/framework/utils/tree';
 import { infraConfig } from '@/modules/infra/config/schema';
 import { infraLoginLog } from '@/modules/infra/log/schema';
@@ -438,7 +441,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
           id: authUser.userId,
           username: authUser.username,
           nickname: authUser.nickname,
-          avatar: authUser.avatar,
+          avatar: signFileContentUrl(authUser.avatar, authUser.tenantId),
           deptId: authUser.deptId,
           tenantId: authUser.tenantId,
           isPlatformAdmin: authUser.isPlatformAdmin,
@@ -455,7 +458,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     {
       schema: {
         tags: ['认证'],
-        body: z.object({ refreshToken: z.string().optional() }).optional(),
+        body: z.object({ refreshToken: z.string().optional() }).nullish(),
         response: {
           200: booleanOkSchema,
         },
@@ -466,6 +469,17 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
       try {
         const payload = await request.jwtVerify<JwtAccessPayload>();
         if (payload.tokenType === 'access' && payload.jti) {
+          const rawSession = await app.redis.get(redisKeys.session(payload.jti));
+          if (rawSession) {
+            try {
+              const session = JSON.parse(rawSession) as OnlineSessionInfo;
+              if (session.refreshJti) {
+                await consumeRefreshToken(app.redis, session.refreshJti);
+              }
+            } catch {
+              // ignore malformed session payload
+            }
+          }
           await revokeAccessSession(app.redis, payload.jti, accessTtl);
         }
       } catch {
@@ -477,7 +491,10 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
         try {
           const decoded = app.jwt.refresh.verify<JwtRefreshPayload>(refreshToken);
           if (decoded.tokenType === 'refresh' && decoded.jti) {
-            await consumeRefreshToken(app.redis, decoded.jti);
+            const stored = await consumeRefreshToken(app.redis, decoded.jti);
+            if (stored?.accessJti) {
+              await revokeAccessSession(app.redis, stored.accessJti, accessTtl);
+            }
           }
         } catch {
           // ignore expired refresh token

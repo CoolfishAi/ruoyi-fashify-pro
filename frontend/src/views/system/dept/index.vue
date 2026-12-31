@@ -7,7 +7,7 @@
     </div>
 
     <TableToolbar @refresh="fetchList">
-      <el-button v-hasPermi="'system:dept:create'" type="primary" @click="openCreate(1)">新增部门</el-button>
+      <el-button v-hasPermi="'system:dept:create'" type="primary" @click="openCreate()">新增部门</el-button>
       <el-button @click="toggleExpandAll">{{ expandAll ? '全部折叠' : '全部展开' }}</el-button>
     </TableToolbar>
 
@@ -36,7 +36,7 @@
           <el-button v-hasPermi="'system:dept:update'" type="primary" link @click="openEdit(row)">编辑</el-button>
           <el-popconfirm title="确认删除该部门？" @confirm="handleDelete(row.id)">
             <template #reference>
-              <el-button v-hasPermi="'system:dept:delete'" type="danger" link :disabled="row.id === 1">删除</el-button>
+              <el-button v-hasPermi="'system:dept:delete'" type="danger" link :disabled="row.parentId === 0">删除</el-button>
             </template>
           </el-popconfirm>
         </template>
@@ -87,9 +87,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, reactive, ref } from 'vue';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import {
+  deleteAdminApiSystemDeptDelete,
+  getAdminApiSystemDeptList,
+  postAdminApiSystemDeptCreate,
+  putAdminApiSystemDeptUpdate,
+  unwrapApi,
+} from '@/api';
 import DictTag from '@/components/DictTag.vue';
 import TableToolbar from '@/components/TableToolbar.vue';
-import http from '@/utils/request';
 
 defineOptions({ name: 'SystemDept' });
 
@@ -114,7 +120,7 @@ const searchName = ref('');
 const treeData = ref<DeptRow[]>([]);
 const formRef = ref<FormInstance>();
 
-const initialForm = () => ({ id: 0, parentId: 1, name: '', sort: 0, leader: '', phone: '', email: '', status: 0 });
+const initialForm = () => ({ id: 0, parentId: 0, name: '', sort: 0, leader: '', phone: '', email: '', status: 0 });
 const form = reactive(initialForm());
 
 const formRules: FormRules = {
@@ -126,7 +132,7 @@ const parentOptions = computed(() => [{ id: 0, name: '顶级部门', children: t
 async function fetchList() {
   loading.value = true;
   try {
-    treeData.value = await http.get<DeptRow[]>('/system/dept/list', { name: searchName.value || undefined });
+    treeData.value = await unwrapApi(getAdminApiSystemDeptList({ name: searchName.value || undefined }));
   } finally {
     loading.value = false;
   }
@@ -149,9 +155,9 @@ function resetForm() {
   formRef.value?.clearValidate();
 }
 
-function openCreate(parentId = 1) {
+function openCreate(parentId?: number) {
   resetForm();
-  form.parentId = parentId;
+  form.parentId = parentId ?? treeData.value[0]?.id ?? 0;
   dialogOpen.value = true;
 }
 
@@ -176,11 +182,11 @@ async function handleSubmit() {
   submitting.value = true;
   try {
     if (form.id) {
-      await http.put('/system/dept/update', form);
+      await unwrapApi(putAdminApiSystemDeptUpdate(form));
       ElMessage.success('部门已更新');
     } else {
       const { id: _i, ...payload } = form;
-      await http.post('/system/dept/create', payload);
+      await unwrapApi(postAdminApiSystemDeptCreate(payload));
       ElMessage.success('部门已创建');
     }
     dialogOpen.value = false;
@@ -191,7 +197,7 @@ async function handleSubmit() {
 }
 
 async function handleDelete(id: number) {
-  await http.delete('/system/dept/delete', { id });
+  await unwrapApi(deleteAdminApiSystemDeptDelete({ id }));
   ElMessage.success('删除成功');
   await fetchList();
 }

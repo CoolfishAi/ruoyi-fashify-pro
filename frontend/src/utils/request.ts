@@ -95,6 +95,12 @@ async function attemptTokenRefresh(): Promise<string | null> {
       localStorage.setItem('accessToken', body.data.accessToken);
       localStorage.setItem('refreshToken', body.data.refreshToken);
       localStorage.setItem('expiresTime', String(body.data.expiresTime));
+      try {
+        const { useAuthStore } = await import('@/store/modules/auth');
+        useAuthStore().setTokens(body.data);
+      } catch {
+        // store may not be initialized outside Pinia context
+      }
       resolveRefreshWaiters(body.data.accessToken);
       return body.data.accessToken;
     }
@@ -150,7 +156,14 @@ rawClient.interceptors.response.use(
       !url.includes('/system/auth/refresh-token')
     ) {
       originalConfig._retried = true;
-      const newToken = await attemptTokenRefresh();
+      const rawHeaders = originalConfig.headers as Record<string, unknown> | undefined;
+      const authHeader = String(rawHeaders?.Authorization ?? rawHeaders?.authorization ?? '');
+      const sentToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+      const latestToken = localStorage.getItem('accessToken') || '';
+      const newToken =
+        latestToken && sentToken && latestToken !== sentToken
+          ? latestToken
+          : await attemptTokenRefresh();
       if (newToken) {
         originalConfig.headers = {
           ...(originalConfig.headers ?? {}),

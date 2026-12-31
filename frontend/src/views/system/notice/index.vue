@@ -74,12 +74,19 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import {
+  deleteAdminApiSystemNoticeDelete,
+  getAdminApiSystemNoticePage,
+  postAdminApiSystemNoticeCreate,
+  postAdminApiSystemNoticePush,
+  putAdminApiSystemNoticeUpdate,
+  unwrapApi,
+} from '@/api';
 import DictSelect from '@/components/DictSelect.vue';
 import DictTag from '@/components/DictTag.vue';
 import ProPagination from '@/components/ProPagination.vue';
 import TableToolbar from '@/components/TableToolbar.vue';
 import { useTable } from '@/hooks/useTable';
-import http, { type PageData } from '@/utils/request';
 
 defineOptions({ name: 'SystemNotice' });
 
@@ -101,7 +108,18 @@ const { loading, list, total, query, fetchList, handleSearch, handleReset, after
   NoticeRow,
   { title: string; type: number | undefined }
 >(
-  (params, signal) => http.get<PageData<NoticeRow>>('/system/notice/page', { ...params, title: params.title || undefined }, { signal }),
+  (params, signal) =>
+    unwrapApi(
+      getAdminApiSystemNoticePage(
+        {
+          pageNo: params.pageNo,
+          pageSize: params.pageSize,
+          title: params.title || undefined,
+          type: params.type,
+        },
+        { signal }
+      )
+    ),
   { title: '', type: undefined }
 );
 
@@ -135,11 +153,11 @@ async function handleSubmit() {
   try {
     const payload = { ...form, type: form.type ?? 1 };
     if (form.id) {
-      await http.put('/system/notice/update', payload);
+      await unwrapApi(putAdminApiSystemNoticeUpdate(payload));
       ElMessage.success('公告已更新');
     } else {
       const { id: _i, ...body } = payload;
-      await http.post('/system/notice/create', body);
+      await unwrapApi(postAdminApiSystemNoticeCreate(body));
       ElMessage.success('公告已创建');
     }
     dialogOpen.value = false;
@@ -150,12 +168,12 @@ async function handleSubmit() {
 }
 
 async function pushNotice(id: number) {
-  const res = await http.post<{ pushedCount: number }>('/system/notice/push', { id });
+  const res = await unwrapApi(postAdminApiSystemNoticePush({ id }));
   ElMessage.success(`已向 ${res.pushedCount} 位租户成员推送站内通知`);
 }
 
 async function handleDelete(id: number) {
-  await http.delete('/system/notice/delete', { id });
+  await unwrapApi(deleteAdminApiSystemNoticeDelete({ id }));
   ElMessage.success('删除成功');
   afterDelete();
 }
