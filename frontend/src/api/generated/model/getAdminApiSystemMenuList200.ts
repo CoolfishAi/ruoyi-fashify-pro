@@ -4,11 +4,11 @@
  * RuoYi-Fastify-Pro API
  * OpenAPI spec version: 2.0.0
  */
-import type { GetAdminApiSystemMenuList200DataItem } from './getAdminApiSystemMenuList200DataItem.ts';
+import type { MenuTreeNode } from './menuTreeNode.ts';
 
 export type GetAdminApiSystemMenuList200 = {
   code: number;
   /** @nullable */
-  data: GetAdminApiSystemMenuList200DataItem[] | null;
+  data: MenuTreeNode[] | null;
   msg: string;
 };

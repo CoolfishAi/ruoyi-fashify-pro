@@ -4,9 +4,8 @@
  * RuoYi-Fastify-Pro API
  * OpenAPI spec version: 2.0.0
  */
-import type { GetAdminApiSystemMenuList200DataItemChildrenItem } from './getAdminApiSystemMenuList200DataItemChildrenItem.ts';
 
-export type GetAdminApiSystemMenuList200DataItem = {
+export interface MenuTreeNode {
   id: number;
   parentId: number;
   name: string;
@@ -19,5 +18,5 @@ export type GetAdminApiSystemMenuList200DataItem = {
   visible: boolean;
   keepAlive: boolean;
   status: number;
-  children?: GetAdminApiSystemMenuList200DataItemChildrenItem[];
-};
+  children?: MenuTreeNode[];
+}

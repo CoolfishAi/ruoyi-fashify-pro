@@ -131,11 +131,15 @@ async function attemptTokenRefresh(): Promise<RefreshResult> {
 rawClient.interceptors.request.use((config) => {
   const token = localStorage.getItem('accessToken');
   const tenantId = localStorage.getItem('tenantId') || '1';
+  const locale = localStorage.getItem('app.locale') || 'zh-CN';
   if (token && !config.headers.Authorization) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   if (!config.headers['tenant-id']) {
     config.headers['tenant-id'] = tenantId;
+  }
+  if (!config.headers['Accept-Language']) {
+    config.headers['Accept-Language'] = locale;
   }
   return config;
 });
@@ -272,6 +276,7 @@ export async function uploadMultipart<T>(url: string, file: File, params?: Recor
   formData.append('file', file);
   const res = await rawClient.post<ApiEnvelope<T>>(url, formData, {
     params,
+    timeout: 120_000,
     headers: { 'Content-Type': 'multipart/form-data' },
   });
   return res.data.data;

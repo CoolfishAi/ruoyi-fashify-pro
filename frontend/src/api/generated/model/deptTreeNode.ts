@@ -4,9 +4,8 @@
  * RuoYi-Fastify-Pro API
  * OpenAPI spec version: 2.0.0
  */
-import type { GetAdminApiSystemDeptList200DataItemChildrenItem } from './getAdminApiSystemDeptList200DataItemChildrenItem.ts';
 
-export type GetAdminApiSystemDeptList200DataItem = {
+export interface DeptTreeNode {
   id: number;
   parentId: number;
   name: string;
@@ -15,5 +14,5 @@ export type GetAdminApiSystemDeptList200DataItem = {
   phone: string;
   email: string;
   status: number;
-  children?: GetAdminApiSystemDeptList200DataItemChildrenItem[];
-};
+  children?: DeptTreeNode[];
+}

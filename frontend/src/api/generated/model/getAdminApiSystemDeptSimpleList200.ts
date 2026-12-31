@@ -4,11 +4,11 @@
  * RuoYi-Fastify-Pro API
  * OpenAPI spec version: 2.0.0
  */
-import type { GetAdminApiSystemDeptSimpleList200DataItem } from './getAdminApiSystemDeptSimpleList200DataItem.ts';
+import type { DeptTreeNode } from './deptTreeNode.ts';
 
 export type GetAdminApiSystemDeptSimpleList200 = {
   code: number;
   /** @nullable */
-  data: GetAdminApiSystemDeptSimpleList200DataItem[] | null;
+  data: DeptTreeNode[] | null;
   msg: string;
 };

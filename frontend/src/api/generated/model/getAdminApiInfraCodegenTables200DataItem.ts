@@ -8,4 +8,8 @@
 export type GetAdminApiInfraCodegenTables200DataItem = {
   tableName: string;
   columnCount: number;
+  tableComment: string;
+  imported: boolean;
+  /** @nullable */
+  tableId: number | null;
 };

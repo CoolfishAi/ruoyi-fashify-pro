@@ -30,14 +30,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-
-const ICON_PRESETS = [
-  'Odometer', 'Setting', 'User', 'Avatar', 'Menu', 'OfficeBuilding', 'Postcard',
-  'Collection', 'Suitcase', 'Bell', 'Connection', 'Cpu', 'Tools', 'Document',
-  'FolderOpened', 'Timer', 'MagicStick', 'Monitor', 'Grid', 'List', 'Key',
-  'Lock', 'DataLine', 'PieChart', 'Files', 'Picture', 'Upload', 'Download',
-  'Message', 'ChatDotRound', 'Search', 'Star', 'Promotion', 'Medal', 'Link',
-];
+import { ICON_PRESETS } from '@/utils/icons';
 
 defineProps<{
   modelValue: string;

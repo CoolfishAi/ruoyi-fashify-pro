@@ -6,6 +6,8 @@
  */
 
 export type GetAdminApiInfraCodegenPreviewParams = {
+  /** @exclusiveMinimum 0 */
+  tableId?: number;
   /** @pattern ^[a-zA-Z0-9_]+$ */
-  tableName: string;
+  tableName?: string;
 };

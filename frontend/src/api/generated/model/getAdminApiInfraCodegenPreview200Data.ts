@@ -11,6 +11,8 @@ import type { GetAdminApiInfraCodegenPreview200DataFilesItem } from './getAdminA
  * @nullable
  */
 export type GetAdminApiInfraCodegenPreview200Data = {
+  /** @nullable */
+  tableId: number | null;
   tableName: string;
   columns: GetAdminApiInfraCodegenPreview200DataColumnsItem[];
   files: GetAdminApiInfraCodegenPreview200DataFilesItem[];

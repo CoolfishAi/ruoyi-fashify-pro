@@ -4,8 +4,8 @@
  * RuoYi-Fastify-Pro API
  * OpenAPI spec version: 2.0.0
  */
-import type { GetAdminApiSystemAuthGetPermissionInfo200DataMenusItem } from './getAdminApiSystemAuthGetPermissionInfo200DataMenusItem.ts';
 import type { GetAdminApiSystemAuthGetPermissionInfo200DataUser } from './getAdminApiSystemAuthGetPermissionInfo200DataUser.ts';
+import type { MenuTreeNode } from './menuTreeNode.ts';
 
 /**
  * @nullable
@@ -14,5 +14,5 @@ export type GetAdminApiSystemAuthGetPermissionInfo200Data = {
   user: GetAdminApiSystemAuthGetPermissionInfo200DataUser;
   roles: string[];
   permissions: string[];
-  menus: GetAdminApiSystemAuthGetPermissionInfo200DataMenusItem[];
+  menus: MenuTreeNode[];
 } | null;

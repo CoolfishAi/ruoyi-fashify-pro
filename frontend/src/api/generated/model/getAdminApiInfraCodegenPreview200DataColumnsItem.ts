@@ -7,6 +7,7 @@
 
 export type GetAdminApiInfraCodegenPreview200DataColumnsItem = {
   columnName: string;
+  columnComment: string;
   dataType: string;
   isNullable: boolean;
   /** @nullable */

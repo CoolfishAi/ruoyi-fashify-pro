@@ -396,11 +396,20 @@ async function handleImportFile(opts: UploadRequestOptions) {
 
 async function loadRefs() {
   const [depts, roles, posts] = await Promise.all([
-    unwrapApi(getAdminApiSystemDeptSimpleList()).catch(() => []),
-    unwrapApi(getAdminApiSystemRoleSimpleList()).catch(() => []),
-    unwrapApi(getAdminApiSystemPostSimpleList()).catch(() => []),
+    permissionStore.hasPermission('system:dept:query')
+      ? unwrapApi(getAdminApiSystemDeptSimpleList()).catch(() => [])
+      : Promise.resolve([]),
+    permissionStore.hasPermission('system:role:query')
+      ? unwrapApi(getAdminApiSystemRoleSimpleList()).catch(() => [])
+      : Promise.resolve([]),
+    permissionStore.hasPermission('system:post:query')
+      ? unwrapApi(getAdminApiSystemPostSimpleList()).catch(() => [])
+      : Promise.resolve([]),
   ]);
   deptTree.value = depts;
+  if (dialogOpen.value && !form.id && form.deptId === undefined && depts[0]?.id) {
+    form.deptId = query.deptId ?? depts[0].id;
+  }
   roleOptions.value = roles;
   postOptions.value = posts;
 }
