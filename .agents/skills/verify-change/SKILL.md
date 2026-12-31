@@ -22,8 +22,9 @@ Run checks from the repository root. Pick the row matching your diff and run eve
 | Docs, skills, or repo scripts only | `pnpm check:repo`, `pnpm lint` |
 | Backend code only (`backend/src/**`, `backend/tests/**`) | `pnpm check:repo`, `pnpm --dir backend typecheck`, `pnpm lint`, `pnpm test:backend`, `pnpm --dir backend build` |
 | Frontend code only (`frontend/src/**`) | `pnpm check:repo`, `pnpm --dir frontend typecheck`, `pnpm lint`, `pnpm --dir frontend build` |
+| React frontend code only (`frontend-react/src/**`) | `pnpm check:repo`, `pnpm --dir frontend-react typecheck`, `pnpm lint`, `pnpm --dir frontend-react test`, `pnpm --dir frontend-react build` |
 | Drizzle schema, migration, or seed | `pnpm check:repo`, `pnpm db:migrate`, `pnpm db:seed`, `pnpm --dir backend typecheck`, `pnpm test:backend`, `pnpm --dir backend build` |
-| Full stack, auth, routing, or pre-PR gate | `pnpm verify` plus `pnpm test:e2e` (with backend running on `127.0.0.1:3000`) |
+| Full stack, auth, routing, or pre-PR gate | `pnpm verify`, `pnpm test:react`, plus `pnpm test:e2e` and `pnpm test:e2e:react` (with backend running on `127.0.0.1:3000`) |
 
 ## 3. Running Playwright E2E cleanly
 

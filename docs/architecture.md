@@ -4,7 +4,7 @@ Living reference for cross-cutting runtime contracts. Verify registries and inva
 
 ## 1. Repository and module registry
 
-The repository holds two standalone pnpm packages (`backend/` and `frontend/`). Backend modules follow a flat `backend/src/modules/<domain>/<module>/{schema,routes}.ts` layout and register in `APP_MODULES` inside `backend/src/framework/module-loader.ts`.
+The repository holds three standalone pnpm packages (`backend/`, `frontend/`, and `frontend-react/`). Backend modules follow a flat `backend/src/modules/<domain>/<module>/{schema,routes}.ts` layout and register in `APP_MODULES` inside `backend/src/framework/module-loader.ts`.
 
 | Domain | Module | Route prefix | Schema file |
 | --- | --- | --- | --- |
@@ -149,3 +149,12 @@ All keys live in `redisKeys` inside `backend/src/framework/security/constants.ts
 - **Dynamic routing (`frontend/src/router/guard.ts` and `frontend/src/router/index.ts`).** On first authenticated navigation, the guard calls `usePermissionStore().fetchPermissionInfo()`, registers every leaf menu (`type === 2`) via `registerDynamicRoutes()` resolving `menu.component` through `import.meta.glob('../views/**/*.vue')`, appends the catch-all 404 route last, and retries the original target with `{ path, query, hash, replace: true }`.
 - **Permissions (`frontend/src/directives/permission.ts`).** Global `v-hasPermi` and `v-hasRole` directives remove DOM nodes when `permissionStore.hasPermission` or `hasRole` fails.
 - **Realtime notifications (`frontend/src/store/modules/notify.ts`).** `connectSse()` calls `POST /system/notify/sse-ticket` and connects `EventSource` to `/admin-api/system/notify/sse?ticket=<ticket>` with exponential backoff reconnect up to 30s.
+
+### React 19 + Ant Design v6 Frontend (`frontend-react/`)
+
+Mirrors the same backend runtime contracts with React Router v7, Zustand v5, Ant Design v6, and `@ant-design/pro-components` v3:
+
+- **Transport and typed API client (`frontend-react/src/utils/request.ts` and `frontend-react/src/api/index.ts`).** Same `orvalMutator`, `unwrapApi()`, `uploadMultipart`, `downloadBlob`, `401` single-flight refresh, and full store reset contract as Vue.
+- **Dynamic routing (`frontend-react/src/router/index.tsx`).** `RequireAuth` loads `usePermissionStore().fetchPermissionInfo()`, generates `<Route>` entries from `menu.component` via `import.meta.glob('../views/**/*.tsx')`, and guards access with `RequirePermission`.
+- **Permissions (`frontend-react/src/components/AuthGuard.tsx`).** `<AuthGuard perm="..." role="...">` conditionally renders controls based on `permissionStore`.
+- **Realtime notifications (`frontend-react/src/store/notify.ts`).** Same ticket-based `EventSource` SSE handshake with exponential backoff reconnect up to 30s.

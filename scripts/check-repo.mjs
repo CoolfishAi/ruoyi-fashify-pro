@@ -197,7 +197,7 @@ function checkSeedSequencesAndMenus() {
     }
   }
 
-  // Verify every seeded leaf menu (type: 2) component maps to an existing frontend Vue view
+  // Verify every seeded leaf menu (type: 2) component maps to existing Vue and React views
   const seedMenusMatch = seed.match(/const\s+SEED_MENUS\s*=\s*\[([\s\S]*?)\];/);
   if (seedMenusMatch) {
     for (const objMatch of seedMenusMatch[1].matchAll(/\{([^{}]+)\}/g)) {
@@ -205,10 +205,14 @@ function checkSeedSequencesAndMenus() {
       const typeMatch = obj.match(/\btype\s*:\s*(\d+)/);
       const compMatch = obj.match(/\bcomponent\s*:\s*['"]([^'"]+)['"]/);
       if (typeMatch?.[1] === '2' && compMatch?.[1]) {
-        const cleanComp = compMatch[1].replace(/^\/+/, '').replace(/\.vue$/, '');
-        const viewRel = `frontend/src/views/${cleanComp}.vue`;
-        if (!existsRel(viewRel)) {
-          fail('seed', `SEED_MENUS component "${compMatch[1]}" is missing frontend view ${viewRel}`);
+        const cleanComp = compMatch[1].replace(/^\/+/, '').replace(/\.(vue|tsx)$/, '');
+        const vueViewRel = `frontend/src/views/${cleanComp}.vue`;
+        if (!existsRel(vueViewRel)) {
+          fail('seed', `SEED_MENUS component "${compMatch[1]}" is missing Vue frontend view ${vueViewRel}`);
+        }
+        const reactViewRel = `frontend-react/src/views/${cleanComp}.tsx`;
+        if (!existsRel(reactViewRel)) {
+          fail('seed', `SEED_MENUS component "${compMatch[1]}" is missing React frontend view ${reactViewRel}`);
         }
       }
     }
@@ -307,6 +311,7 @@ function resolveDocPath(docRelPath, token) {
   if (
     token.startsWith('backend/') ||
     token.startsWith('frontend/') ||
+    token.startsWith('frontend-react/') ||
     token.startsWith('docs/') ||
     token.startsWith('scripts/') ||
     token.startsWith('.agents/') ||
@@ -323,6 +328,7 @@ function resolveDocPath(docRelPath, token) {
     token === 'vitest.config.ts'
   ) {
     if (docRelPath.startsWith('backend/')) return `backend/${token}`;
+    if (docRelPath.startsWith('frontend-react/')) return `frontend-react/${token}`;
     if (docRelPath.startsWith('frontend/')) return `frontend/${token}`;
   }
   if (token.startsWith('modules/')) {
@@ -364,7 +370,10 @@ function isIgnorablePathToken(token) {
     token.includes('/dist/') ||
     token.startsWith('dist/') ||
     token.includes('src/api/generated') ||
-    token.includes('node_modules')
+    token.includes('node_modules') ||
+    token === 'backend/uploads' ||
+    token.startsWith('backend/uploads/') ||
+    token.includes('.auth/')
   );
 }
 
@@ -372,6 +381,7 @@ function checkDocsAndSkills() {
   const rootScripts = loadPackageScripts('package.json');
   const backendScripts = loadPackageScripts('backend/package.json');
   const frontendScripts = loadPackageScripts('frontend/package.json');
+  const frontendReactScripts = loadPackageScripts('frontend-react/package.json');
   const pnpmBuiltins = new Set(['install', 'add', 'remove', 'exec', 'dlx', 'up', 'update', 'run', 'test', 'start']);
 
   const skillFiles = walkFiles('.agents/skills', (p) => p.endsWith('/SKILL.md'));
@@ -394,6 +404,7 @@ function checkDocsAndSkills() {
     'AGENTS.md',
     'backend/AGENTS.md',
     'frontend/AGENTS.md',
+    'frontend-react/AGENTS.md',
     'CLAUDE.md',
     'README.md',
     'docs/architecture.md',
@@ -420,10 +431,15 @@ function checkDocsAndSkills() {
         const raw = match[1].trim();
         if (!raw) continue;
 
-        const pnpmDirMatch = raw.match(/^pnpm\s+--dir\s+(backend|frontend)\s+([a-zA-Z0-9:_-]+)/);
+        const pnpmDirMatch = raw.match(/^pnpm\s+--dir\s+(backend|frontend-react|frontend)\s+([a-zA-Z0-9:_-]+)/);
         if (pnpmDirMatch) {
           const [, pkgDir, scriptName] = pnpmDirMatch;
-          const allowed = pkgDir === 'backend' ? backendScripts : frontendScripts;
+          const allowed =
+            pkgDir === 'backend'
+              ? backendScripts
+              : pkgDir === 'frontend-react'
+                ? frontendReactScripts
+                : frontendScripts;
           if (!pnpmBuiltins.has(scriptName) && !allowed.has(scriptName)) {
             fail('docs', `${docFile}:${lineNum} references unknown ${pkgDir} script "${scriptName}" in \`${raw}\``);
           }

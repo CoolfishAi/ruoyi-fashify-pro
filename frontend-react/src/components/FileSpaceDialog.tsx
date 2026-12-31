@@ -40,7 +40,10 @@ export const FileSpaceDialog: FC<FileSpaceDialogProps> = ({
   const [selected, setSelected] = useState<FileSpaceItem | null>(null);
   const requestSeqRef = useRef(0);
   const nameRef = useRef(name);
-  nameRef.current = name;
+
+  useEffect(() => {
+    nameRef.current = name;
+  }, [name]);
 
   const fetchFiles = useCallback(async (targetFolder: string, targetName: string) => {
     const seq = ++requestSeqRef.current;

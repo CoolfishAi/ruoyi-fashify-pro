@@ -169,6 +169,63 @@ function generateArtifacts(tableName: string, columns: ColumnMeta[]) {
     `</script>`,
   ].join('\n');
 
+  const reactColumns = [
+    `  { title: 'ID', dataIndex: 'id', width: 80, search: false },`,
+    ...bizCols.slice(0, 6).map((c) => {
+      const prop = toCamel(c.columnName);
+      return `  { title: '${prop}', dataIndex: '${prop}' },`;
+    }),
+  ];
+
+  const reactCode = [
+    `import { useRef, type FC } from 'react';`,
+    `import { ProTable, type ActionType, type ProColumns } from '@ant-design/pro-components';`,
+    `import { Button } from 'antd';`,
+    `import { getAdminApiBiz${pascalName}Page, unwrapApi } from '@/api';`,
+    `import { AuthGuard } from '@/components/AuthGuard';`,
+    '',
+    `type ${pascalName}Record = Record<string, unknown> & { id: number };`,
+    '',
+    `const columns: ProColumns<${pascalName}Record>[] = [`,
+    ...reactColumns,
+    `];`,
+    '',
+    `const ${pascalName}View: FC = () => {`,
+    `  const actionRef = useRef<ActionType>(null);`,
+    '',
+    `  const openCreate = () => {`,
+    `    /* open modal */`,
+    `  };`,
+    '',
+    `  return (`,
+    `    <ProTable<${pascalName}Record>`,
+    `      actionRef={actionRef}`,
+    `      rowKey="id"`,
+    `      headerTitle="${pascalName} 管理"`,
+    `      columns={columns}`,
+    `      request={async (params) => {`,
+    `        const page = await unwrapApi(`,
+    `          getAdminApiBiz${pascalName}Page({`,
+    `            pageNo: params.current ?? 1,`,
+    `            pageSize: params.pageSize ?? 10,`,
+    `          })`,
+    `        );`,
+    `        return { data: page.list, total: page.total, success: true };`,
+    `      }}`,
+    `      toolBarRender={() => [`,
+    `        <AuthGuard key="create" perm="${permPrefix}:create">`,
+    `          <Button type="primary" onClick={openCreate}>`,
+    `            新增`,
+    `          </Button>`,
+    `        </AuthGuard>,`,
+    `      ]}`,
+    `    />`,
+    `  );`,
+    `};`,
+    '',
+    `export default ${pascalName}View;`,
+  ].join('\n');
+
   const menuSql = [
     `-- Menu & button permissions for ${tableName}`,
     `INSERT INTO sys_menu (parent_id, name, permission, type, sort, path, component, icon, visible, keep_alive, status)`,
@@ -179,6 +236,7 @@ function generateArtifacts(tableName: string, columns: ColumnMeta[]) {
     { filename: `backend/src/modules/biz/${routePrefix}/schema.ts`, language: 'typescript', content: schemaCode },
     { filename: `backend/src/modules/biz/${routePrefix}/routes.ts`, language: 'typescript', content: routeCode },
     { filename: `frontend/src/views/biz/${routePrefix}/index.vue`, language: 'html', content: vueCode },
+    { filename: `frontend-react/src/views/biz/${routePrefix}/index.tsx`, language: 'typescript', content: reactCode },
     { filename: `sql/${tableName}_menu.sql`, language: 'sql', content: menuSql },
   ];
 }

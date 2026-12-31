@@ -603,10 +603,18 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
     const postFiles = postPreview.json().data.files as Array<{ filename: string; content: string }>;
     const postRoutes = postFiles.find((f) => f.filename.endsWith('/routes.ts'))!.content;
     const postVue = postFiles.find((f) => f.filename.endsWith('/index.vue'))!.content;
+    const postReactFile = postFiles.find((f) => f.filename.endsWith('/index.tsx'));
+    expect(postReactFile).toBeDefined();
+    const postReact = postReactFile!.content;
     expect(postRoutes).not.toContain('requirePlatformAdmin');
     expect(postRoutes).not.toContain('toIso');
     expect(postVue).toContain('http.get<PageData<Record<string, unknown>>>');
     expect(postVue).not.toContain('apiRequest');
+    expect(postReact).toContain('ProTable');
+    expect(postReact).toContain('unwrapApi');
+    expect(postReact).toContain('getAdminApiBizSysPostPage');
+    expect(postReact).not.toContain('@/utils/request');
+    expect(postReact).not.toContain('axios');
 
     const cfgPreview = await app.inject({
       method: 'GET',

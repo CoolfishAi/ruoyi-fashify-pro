@@ -14,6 +14,7 @@ build/
 !.env.example
 !backend/.env.example
 !frontend/.env.development
+!frontend-react/.env.development
 
 certs/
 backups/
@@ -28,6 +29,8 @@ test-results/
 blob-report/
 playwright/.cache/
 frontend/tests/e2e/.auth/
+frontend-react/tests/e2e/.auth/
+.worktrees/
 
 logs/
 *.log

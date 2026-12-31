@@ -82,12 +82,27 @@ services:
 
   frontend:
     build:
-      context: ./frontend
+      context: ./${FRONTEND_DIR:-frontend}
       dockerfile: Dockerfile
     container_name: ruoyi-frontend
     restart: always
     ports:
       - '80:80'
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - ruoyi-prod-net
+
+  frontend-react:
+    profiles: ['dual']
+    build:
+      context: ./frontend-react
+      dockerfile: Dockerfile
+    container_name: ruoyi-frontend-react
+    restart: always
+    ports:
+      - '${FRONTEND_REACT_PORT:-8080}:80'
     depends_on:
       backend:
         condition: service_healthy
