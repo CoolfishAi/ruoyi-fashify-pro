@@ -66,7 +66,8 @@ interface PackageFormValues {
   remark: string;
 }
 
-const DEFAULT_EXPIRE_TIME = '2099-12-31T00:00:00.000Z';
+const DEFAULT_EXPIRE_DATE = '2099-12-31';
+const DEFAULT_EXPIRE_TIME = `${DEFAULT_EXPIRE_DATE}T00:00:00.000Z`;
 
 function createInitialTenantForm(): TenantFormValues {
   return {
@@ -75,7 +76,7 @@ function createInitialTenantForm(): TenantFormValues {
     contactName: '',
     contactMobile: '',
     accountCount: 100,
-    expireTime: dayjs(DEFAULT_EXPIRE_TIME),
+    expireTime: dayjs(DEFAULT_EXPIRE_DATE),
     domain: '',
     adminUsername: '',
     adminPassword: '',
@@ -111,9 +112,12 @@ function buildMenuTreeData(items: FlatMenuNode[]): TreeDataNode[] {
 }
 
 function toDayjsValue(iso?: string): Dayjs {
-  if (!iso) return dayjs(DEFAULT_EXPIRE_TIME);
-  const parsed = dayjs(iso);
-  return parsed.isValid() ? parsed : dayjs(DEFAULT_EXPIRE_TIME);
+  const datePart = iso?.slice(0, 10) ?? '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(datePart)) {
+    const parsed = dayjs(datePart);
+    if (parsed.isValid()) return parsed;
+  }
+  return dayjs(DEFAULT_EXPIRE_DATE);
 }
 
 interface TenantFormContentProps {
@@ -392,7 +396,9 @@ export default function SystemTenantPage() {
   };
 
   const handleSubmitTenant = async (values: TenantFormValues) => {
-    const expireTime = values.expireTime ? values.expireTime.toISOString() : DEFAULT_EXPIRE_TIME;
+    const expireTime = values.expireTime
+      ? values.expireTime.format('YYYY-MM-DD[T]00:00:00.000[Z]')
+      : DEFAULT_EXPIRE_TIME;
     setSubmitting(true);
     try {
       if (editingTenantId) {
