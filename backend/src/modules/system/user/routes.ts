@@ -28,6 +28,7 @@ import {
   revokeAllUserSessions,
 } from '@/framework/security/session';
 import {
+  extractFileContentPath,
   getStorageDriver,
   signFileContentUrl,
   stripFileContentSignature,
@@ -129,8 +130,22 @@ async function isTargetPlatformAdmin(tenantId: number, userId: number): Promise<
   return rows.length > 0;
 }
 
-async function countActivePlatformAdmins(): Promise<number> {
-  const rows = await db
+type DbTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function assertPlatformAdminRetentionInTx(
+  tx: DbTx,
+  tenantId: number,
+  targetUserId: number,
+  options: { nextRoleIds?: number[]; nextStatus?: number; deleting?: boolean }
+) {
+  if (tenantId !== PLATFORM_TENANT_ID) return;
+  await tx
+    .select({ id: sysTenant.id })
+    .from(sysTenant)
+    .where(eq(sysTenant.id, PLATFORM_TENANT_ID))
+    .for('update');
+
+  const activeAdmins = await tx
     .selectDistinct({ userId: sysUser.id })
     .from(sysUser)
     .innerJoin(sysUserRole, eq(sysUser.id, sysUserRole.userId))
@@ -147,7 +162,89 @@ async function countActivePlatformAdmins(): Promise<number> {
         eq(sysRole.status, 0)
       )
     );
-  return rows.length;
+  const activeAdminIds = activeAdmins.map((row) => row.userId);
+  const targetIsActiveAdmin = activeAdminIds.includes(targetUserId);
+
+  if (options.nextRoleIds !== undefined) {
+    const uniqueRoleIds = [...new Set(options.nextRoleIds)];
+    let keepsSuperAdmin = false;
+    if (uniqueRoleIds.length > 0) {
+      const superRows = await tx
+        .select({ id: sysRole.id })
+        .from(sysRole)
+        .where(
+          and(
+            inArray(sysRole.id, uniqueRoleIds),
+            eq(sysRole.tenantId, PLATFORM_TENANT_ID),
+            eq(sysRole.code, SUPER_ADMIN_ROLE_CODE),
+            eq(sysRole.deleted, false),
+            eq(sysRole.status, 0)
+          )
+        )
+        .limit(1);
+      keepsSuperAdmin = superRows.length > 0;
+    }
+    if (!keepsSuperAdmin) {
+      if (targetUserId === 1) {
+        throw new BizError(400, '不能移除初始平台管理员的超级管理员角色');
+      }
+      if (targetIsActiveAdmin && activeAdminIds.length <= 1) {
+        throw new BizError(400, '不能移除最后一个平台超级管理员的角色');
+      }
+    }
+  }
+
+  if (options.deleting || (options.nextStatus !== undefined && options.nextStatus !== 0)) {
+    if (targetUserId === 1) {
+      throw new BizError(400, options.deleting ? '不能删除初始平台管理员' : '不能停用初始平台管理员');
+    }
+    if (targetIsActiveAdmin && activeAdminIds.length <= 1) {
+      throw new BizError(400, options.deleting ? '不能删除最后一个平台超级管理员' : '不能停用最后一个平台超级管理员');
+    }
+  }
+}
+
+async function resolveVerifiedProfileAvatar(
+  authUser: AuthUserContext,
+  rawAvatar: string,
+  currentAvatar: string
+): Promise<string> {
+  const trimmed = rawAvatar.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return trimmed;
+  }
+  const storagePath = extractFileContentPath(trimmed);
+  if (!storagePath) {
+    throw new BizError(400, '头像地址格式无效');
+  }
+  const stripped = stripFileContentSignature(trimmed);
+  if (stripped === stripFileContentSignature(currentAvatar)) {
+    return stripped;
+  }
+  const [file] = await db
+    .select({ folder: infraFile.folder, creator: infraFile.creator, mimeType: infraFile.mimeType })
+    .from(infraFile)
+    .where(
+      and(
+        eq(infraFile.path, storagePath),
+        eq(infraFile.tenantId, authUser.tenantId),
+        eq(infraFile.deleted, false)
+      )
+    )
+    .limit(1);
+  if (!file || !file.mimeType.toLowerCase().startsWith('image/')) {
+    throw new BizError(403, '无权使用该文件作为头像', 403);
+  }
+  const canBrowseTenantFiles =
+    authUser.isPlatformAdmin ||
+    authUser.permissions.includes('*:*:*') ||
+    authUser.permissions.includes('infra:file:query');
+  const isOwnAvatarUpload = file.folder === 'avatar' && file.creator === authUser.username;
+  if (!canBrowseTenantFiles && !isOwnAvatarUpload) {
+    throw new BizError(403, '无权使用该文件作为头像', 403);
+  }
+  return stripped;
 }
 
 async function assertRolesInTenant(tenantId: number, roleIds: number[], authUser: AuthUserContext) {
@@ -270,6 +367,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       return pageResult(
         rows.map((r) => ({
           ...r,
+          avatar: signFileContentUrl(r.avatar, tenantId),
           deptName: deptMap.get(r.deptId) ?? '',
           createTime: toIso(r.createTime),
         })),
@@ -318,7 +416,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         deptName: dept?.name ?? '',
         mobile: user.mobile,
         email: user.email,
-        avatar: user.avatar,
+        avatar: signFileContentUrl(user.avatar, tenantId),
         status: user.status,
         remark: user.remark,
         createTime: toIso(user.createTime),
@@ -396,15 +494,25 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const authUser = request.authUser!;
+      const [currentUser] = await db
+        .select({ id: sysUser.id, avatar: sysUser.avatar })
+        .from(sysUser)
+        .where(and(eq(sysUser.id, authUser.userId), eq(sysUser.tenantId, authUser.tenantId), eq(sysUser.deleted, false)))
+        .limit(1);
+      if (!currentUser) throw new BizError(404, '用户不存在', 404);
+
+      const nextAvatar =
+        request.body.avatar !== undefined
+          ? await resolveVerifiedProfileAvatar(authUser, request.body.avatar, currentUser.avatar)
+          : undefined;
+
       await db
         .update(sysUser)
         .set({
           nickname: request.body.nickname,
           mobile: request.body.mobile,
           email: request.body.email,
-          ...(request.body.avatar !== undefined
-            ? { avatar: stripFileContentSignature(request.body.avatar) }
-            : {}),
+          ...(nextAvatar !== undefined ? { avatar: nextAvatar } : {}),
           ...auditUpdateFields(),
         })
         .where(and(eq(sysUser.id, authUser.userId), eq(sysUser.tenantId, authUser.tenantId), eq(sysUser.deleted, false)));
@@ -435,29 +543,37 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         throw new BizError(400, '头像大小不能超过 2MB');
       }
 
-      const stored = await getStorageDriver().save({
+      const driver = getStorageDriver();
+      const stored = await driver.save({
         buffer,
         originalName: part.filename || 'avatar.png',
         mimeType: mime,
         folder: 'avatar',
       });
 
-      await db.insert(infraFile).values({
-        name: (part.filename || 'avatar.png').slice(0, 255),
-        path: stored.path,
-        url: stored.url,
-        mimeType: mime,
-        size: buffer.length,
-        storage: stored.storage,
-        folder: 'avatar',
-        tenantId: authUser.tenantId,
-        ...auditCreateFields(),
-      });
+      try {
+        await db.transaction(async (tx) => {
+          await tx.insert(infraFile).values({
+            name: (part.filename || 'avatar.png').slice(0, 255),
+            path: stored.path,
+            url: stored.url,
+            mimeType: mime,
+            size: buffer.length,
+            storage: stored.storage,
+            folder: 'avatar',
+            tenantId: authUser.tenantId,
+            ...auditCreateFields(),
+          });
 
-      await db
-        .update(sysUser)
-        .set({ avatar: stored.url, ...auditUpdateFields() })
-        .where(and(eq(sysUser.id, authUser.userId), eq(sysUser.tenantId, authUser.tenantId), eq(sysUser.deleted, false)));
+          await tx
+            .update(sysUser)
+            .set({ avatar: stored.url, ...auditUpdateFields() })
+            .where(and(eq(sysUser.id, authUser.userId), eq(sysUser.tenantId, authUser.tenantId), eq(sysUser.deleted, false)));
+        });
+      } catch (err) {
+        await driver.remove(stored.path).catch(() => {});
+        throw err;
+      }
       await invalidateUserPermCache(app.redis, authUser.tenantId, authUser.userId);
 
       return ok({ url: signFileContentUrl(stored.url, authUser.tenantId) });
@@ -606,9 +722,6 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       if (targetIsAdmin && !authUser.isPlatformAdmin) {
         throw new BizError(403, '仅平台管理员可修改平台超级管理员账号', 403);
       }
-      if (targetIsAdmin && body.status !== 0 && (existing.id === 1 || (await countActivePlatformAdmins()) <= 1)) {
-        throw new BizError(400, '不能停用最后一个平台超级管理员');
-      }
 
       await assertDeptInTenant(tenantId, body.deptId);
       await assertDeptInScope(authUser, body.deptId, existing.id === authUser.userId ? existing.deptId : undefined);
@@ -621,6 +734,12 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       if (postIds) await assertPostsInTenant(tenantId, postIds);
 
       await db.transaction(async (tx) => {
+        if (targetIsAdmin) {
+          await assertPlatformAdminRetentionInTx(tx, tenantId, id, {
+            nextRoleIds: roleIds,
+            nextStatus: body.status,
+          });
+        }
         await tx
           .update(sysUser)
           .set({ ...body, ...auditUpdateFields() })
@@ -677,19 +796,19 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       if (targetIsAdmin && !authUser.isPlatformAdmin) {
         throw new BizError(403, '仅平台管理员可修改平台超级管理员状态', 403);
       }
-      if (
-        targetIsAdmin &&
-        request.body.status !== 0 &&
-        (request.body.id === 1 || (await countActivePlatformAdmins()) <= 1)
-      ) {
-        throw new BizError(400, '不能停用最后一个平台超级管理员');
-      }
       const scopeSql = buildDataScopeSql(await resolveDataScope(authUser), sysUser.deptId, sysUser.id);
-      const updated = await db
-        .update(sysUser)
-        .set({ status: request.body.status, ...auditUpdateFields() })
-        .where(tenantWhere(sysUser, eq(sysUser.id, request.body.id), scopeSql))
-        .returning({ id: sysUser.id });
+      const updated = await db.transaction(async (tx) => {
+        if (targetIsAdmin) {
+          await assertPlatformAdminRetentionInTx(tx, tenantId, request.body.id, {
+            nextStatus: request.body.status,
+          });
+        }
+        return tx
+          .update(sysUser)
+          .set({ status: request.body.status, ...auditUpdateFields() })
+          .where(tenantWhere(sysUser, eq(sysUser.id, request.body.id), scopeSql))
+          .returning({ id: sysUser.id });
+      });
       if (updated.length === 0) throw new BizError(404, '用户不存在', 404);
       if (request.body.status !== 0) {
         await revokeAllUserSessions(app.redis, tenantId, request.body.id);
@@ -749,7 +868,8 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       const tenantId = getCurrentTenantId();
       const authUser = request.authUser!;
       const { userId, roleIds } = request.body;
-      if ((await isTargetPlatformAdmin(tenantId, userId)) && !authUser.isPlatformAdmin) {
+      const targetIsAdmin = await isTargetPlatformAdmin(tenantId, userId);
+      if (targetIsAdmin && !authUser.isPlatformAdmin) {
         throw new BizError(403, '仅平台管理员可变更平台超级管理员角色', 403);
       }
       if (!authUser.isPlatformAdmin && userId === authUser.userId) {
@@ -765,6 +885,9 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       await assertRolesInTenant(tenantId, roleIds, authUser);
 
       await db.transaction(async (tx) => {
+        if (targetIsAdmin) {
+          await assertPlatformAdminRetentionInTx(tx, tenantId, userId, { nextRoleIds: roleIds });
+        }
         await tx
           .delete(sysUserRole)
           .where(and(eq(sysUserRole.userId, userId), eq(sysUserRole.tenantId, tenantId)));
@@ -801,16 +924,18 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       if (targetIsAdmin && !authUser.isPlatformAdmin) {
         throw new BizError(403, '仅平台管理员可删除平台超级管理员账号', 403);
       }
-      if (targetIsAdmin && (await countActivePlatformAdmins()) <= 1) {
-        throw new BizError(400, '不能删除最后一个平台超级管理员');
-      }
 
       const scopeSql = buildDataScopeSql(await resolveDataScope(request.authUser!), sysUser.deptId, sysUser.id);
-      const deleted = await db
-        .update(sysUser)
-        .set(softDeleteValues())
-        .where(tenantWhere(sysUser, eq(sysUser.id, id), scopeSql))
-        .returning({ id: sysUser.id });
+      const deleted = await db.transaction(async (tx) => {
+        if (targetIsAdmin) {
+          await assertPlatformAdminRetentionInTx(tx, tenantId, id, { deleting: true });
+        }
+        return tx
+          .update(sysUser)
+          .set(softDeleteValues())
+          .where(tenantWhere(sysUser, eq(sysUser.id, id), scopeSql))
+          .returning({ id: sysUser.id });
+      });
       if (deleted.length === 0) throw new BizError(404, '用户不存在', 404);
 
       await revokeAllUserSessions(app.redis, tenantId, id);

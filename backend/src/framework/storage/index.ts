@@ -6,8 +6,14 @@ import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } fro
 const FILE_CONTENT_PREFIX = '/admin-api/infra/file/content/';
 const DEV_FALLBACK_FILE_SECRET = 'ruoyi_fastify_access_secret_dev_change_me_2026';
 
-function resolveFileSigningSecret(): string {
-  return process.env.JWT_ACCESS_SECRET || DEV_FALLBACK_FILE_SECRET;
+function resolveFileSigningKey(): Buffer {
+  const baseSecret = process.env.FILE_SIGNING_SECRET || process.env.JWT_ACCESS_SECRET;
+  if (!baseSecret && process.env.NODE_ENV === 'production') {
+    throw new Error('Production requires FILE_SIGNING_SECRET or JWT_ACCESS_SECRET');
+  }
+  return createHmac('sha256', baseSecret || DEV_FALLBACK_FILE_SECRET)
+    .update('file-url-signing-v1')
+    .digest();
 }
 
 export function stripFileContentSignature(url: string): string {
@@ -15,18 +21,20 @@ export function stripFileContentSignature(url: string): string {
   return url.split('?')[0];
 }
 
+export function extractFileContentPath(url: string): string | null {
+  if (!url.startsWith(FILE_CONTENT_PREFIX)) return null;
+  const path = url.slice(FILE_CONTENT_PREFIX.length).split('?')[0];
+  return path && !path.includes('..') ? path : null;
+}
+
 export function signFileContentUrl(urlOrPath: string, tenantId: number, ttlSeconds = 3600): string {
   if (!urlOrPath) return urlOrPath;
-  let storagePath: string;
-  if (urlOrPath.startsWith(FILE_CONTENT_PREFIX)) {
-    storagePath = urlOrPath.slice(FILE_CONTENT_PREFIX.length).split('?')[0];
-  } else if (urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://') || urlOrPath.startsWith('/')) {
+  const storagePath = extractFileContentPath(urlOrPath);
+  if (!storagePath) {
     return urlOrPath;
-  } else {
-    storagePath = urlOrPath.replace(/^\/+/, '');
   }
   const exp = Math.floor(Date.now() / 1000) + ttlSeconds;
-  const sig = createHmac('sha256', resolveFileSigningSecret())
+  const sig = createHmac('sha256', resolveFileSigningKey())
     .update(`${tenantId}:${storagePath}:${exp}`)
     .digest('base64url');
   return `${FILE_CONTENT_PREFIX}${storagePath}?tid=${tenantId}&exp=${exp}&sig=${sig}`;
@@ -44,7 +52,7 @@ export function verifyFileContentSignature(
   if (exp < Math.floor(Date.now() / 1000)) {
     return false;
   }
-  const expected = createHmac('sha256', resolveFileSigningSecret())
+  const expected = createHmac('sha256', resolveFileSigningKey())
     .update(`${tenantId}:${storagePath}:${exp}`)
     .digest('base64url');
   const sigBuf = Buffer.from(sig);

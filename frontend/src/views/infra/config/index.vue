@@ -127,7 +127,7 @@ const formRules: FormRules = {
   value: [
     {
       validator: (_rule, val, cb) => {
-        if (editingHidden.value && !String(val || '').trim()) {
+        if (editingHidden.value && !form.visible && !String(val || '').trim()) {
           cb();
           return;
         }
@@ -166,7 +166,7 @@ async function handleSubmit() {
   submitting.value = true;
   try {
     if (form.id) {
-      const nextValue = !editingHidden.value || form.value.trim() ? form.value : undefined;
+      const nextValue = !editingHidden.value || form.visible || form.value.trim() ? form.value : undefined;
       await unwrapApi(
         putAdminApiInfraConfigUpdate({
           id: form.id,

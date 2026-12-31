@@ -92,6 +92,10 @@ async function attemptTokenRefresh(): Promise<string | null> {
     );
     const body = res.data;
     if (body.code === 0 && body.data?.accessToken) {
+      if (localStorage.getItem('refreshToken') !== refreshToken) {
+        resolveRefreshWaiters(null);
+        return null;
+      }
       localStorage.setItem('accessToken', body.data.accessToken);
       localStorage.setItem('refreshToken', body.data.refreshToken);
       localStorage.setItem('expiresTime', String(body.data.expiresTime));
@@ -156,8 +160,12 @@ rawClient.interceptors.response.use(
       !url.includes('/system/auth/refresh-token')
     ) {
       originalConfig._retried = true;
-      const rawHeaders = originalConfig.headers as Record<string, unknown> | undefined;
-      const authHeader = String(rawHeaders?.Authorization ?? rawHeaders?.authorization ?? '');
+      const rawHeaders = originalConfig.headers as
+        | (Record<string, unknown> & { get?: (name: string) => unknown })
+        | undefined;
+      const authHeader = String(
+        rawHeaders?.get?.('Authorization') ?? rawHeaders?.Authorization ?? rawHeaders?.authorization ?? ''
+      );
       const sentToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
       const latestToken = localStorage.getItem('accessToken') || '';
       const newToken =

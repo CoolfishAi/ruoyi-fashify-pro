@@ -833,8 +833,171 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
         .from(infraOperateLog)
         .where(eq(infraOperateLog.module, 'infra/config'));
       expect(logs.some((l) => l.detail.includes(secretVal))).toBe(false);
+
+      const revealWithoutValue = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/infra/config/update',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { id: cfgId, category: 'security', name: 'Secret Key Reveal', visible: true, remark: 'v3' },
+      });
+      expect(revealWithoutValue.json().code).toBe(400);
+
+      const revealWithValue = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/infra/config/update',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: {
+          id: cfgId,
+          category: 'security',
+          name: 'Secret Key Reveal',
+          value: 'PUBLIC_VALUE',
+          visible: true,
+          remark: 'v3',
+        },
+      });
+      expect(revealWithValue.statusCode).toBe(200);
     } finally {
       await db.delete(infraConfig).where(eq(infraConfig.id, cfgId));
+    }
+  });
+
+  it('blocks profile avatar file-signing oracle, signs avatars in user page/get, and protects initial super_admin role', async () => {
+    const boundary = '----RuoYiOracleGuardTest';
+    const pngBytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    ]);
+    const secretUpload = await app.inject({
+      method: 'POST',
+      url: '/admin-api/infra/file/upload?folder=confidential',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'content-type': `multipart/form-data; boundary=${boundary}`,
+      },
+      payload: Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="secret.png"\r\nContent-Type: image/png\r\n\r\n`
+        ),
+        pngBytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]),
+    });
+    expect(secretUpload.statusCode).toBe(200);
+    const secretFile = secretUpload.json().data as { id: number; path: string; url: string };
+    const unsignedPathUrl = secretFile.url.split('?')[0];
+
+    const avatarUpload = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/user/profile/avatar',
+      headers: {
+        Authorization: `Bearer ${adminToken}`,
+        'content-type': `multipart/form-data; boundary=${boundary}`,
+      },
+      payload: Buffer.concat([
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="admin.png"\r\nContent-Type: image/png\r\n\r\n`
+        ),
+        pngBytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]),
+    });
+    expect(avatarUpload.statusCode).toBe(200);
+    const uploadedAvatarUrl = avatarUpload.json().data.url as string;
+
+    try {
+      await db.update(sysUser).set({ status: 0, deleted: false }).where(eq(sysUser.id, dept2UserId));
+      await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/role/assign-menu',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { roleId: scopeRoleId, menuIds: [1] },
+      });
+      await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/user/update-password',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { id: dept2UserId, password: 'Password123' },
+      });
+      const lowLogin = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { 'tenant-id': '1' },
+        payload: { username: dept2Username, password: 'Password123' },
+      });
+      const lowToken = lowLogin.json().data.accessToken as string;
+
+      const oraclePathRes = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/user/profile',
+        headers: { Authorization: `Bearer ${lowToken}` },
+        payload: { nickname: 'LowUser', avatar: unsignedPathUrl },
+      });
+      expect(oraclePathRes.statusCode).toBe(403);
+
+      const oracleRawRes = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/user/profile',
+        headers: { Authorization: `Bearer ${lowToken}` },
+        payload: { nickname: 'LowUser', avatar: secretFile.path },
+      });
+      expect(oracleRawRes.json().code).toBe(400);
+
+      const userGetRes = await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/user/get?id=1',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(userGetRes.statusCode).toBe(200);
+      const getAvatar = userGetRes.json().data.avatar as string;
+      expect(getAvatar).toContain('sig=');
+      const avatarFetch = await app.inject({ method: 'GET', url: getAvatar });
+      expect(avatarFetch.statusCode).toBe(200);
+
+      const userPageRes = await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/user/page?pageNo=1&pageSize=10&username=admin',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(userPageRes.statusCode).toBe(200);
+      const adminRow = (userPageRes.json().data.list as Array<{ id: number; avatar: string }>).find(
+        (u) => u.id === 1
+      );
+      expect(adminRow?.avatar).toContain('sig=');
+
+      const stripAdminRole = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/user/assign-role',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { userId: 1, roleIds: [] },
+      });
+      expect(stripAdminRole.json().code).toBe(400);
+
+      const stripViaUpdate = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/user/update',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { id: 1, nickname: '超级管理员', deptId: 1, status: 0, roleIds: [] },
+      });
+      expect(stripViaUpdate.json().code).toBe(400);
+    } finally {
+      await db.update(sysUser).set({ avatar: '' }).where(eq(sysUser.id, 1));
+      await app.inject({
+        method: 'DELETE',
+        url: `/admin-api/infra/file/delete?id=${secretFile.id}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      await db.delete(infraFile).where(eq(infraFile.id, secretFile.id));
+      const avatarPath = uploadedAvatarUrl.split('/admin-api/infra/file/content/')[1]?.split('?')[0];
+      if (avatarPath) {
+        const rows = await db.select({ id: infraFile.id }).from(infraFile).where(eq(infraFile.path, avatarPath));
+        for (const row of rows) {
+          await app.inject({
+            method: 'DELETE',
+            url: `/admin-api/infra/file/delete?id=${row.id}`,
+            headers: { Authorization: `Bearer ${adminToken}` },
+          });
+          await db.delete(infraFile).where(eq(infraFile.id, row.id));
+        }
+      }
     }
   });
 });
