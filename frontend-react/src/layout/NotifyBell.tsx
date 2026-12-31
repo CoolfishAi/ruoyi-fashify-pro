@@ -53,7 +53,7 @@ export const NotifyBell: FC = () => {
           type="link"
           size="small"
           disabled={unreadCount === 0}
-          onClick={() => void markAllRead()}
+          onClick={() => void markAllRead().catch(() => {})}
           style={{ paddingInline: 0 }}
         >
           全部已读
@@ -68,7 +68,7 @@ export const NotifyBell: FC = () => {
             <button
               key={msg.id}
               type="button"
-              onClick={() => void markRead(msg.id)}
+              onClick={() => void markRead(msg.id).catch(() => {})}
               className={`w-full text-left py-2.5 px-2 bg-transparent border-0 rounded cursor-pointer transition-colors hover:bg-slate-50 dark:hover:bg-slate-800 ${
                 msg.readStatus ? 'opacity-65' : ''
               }`}

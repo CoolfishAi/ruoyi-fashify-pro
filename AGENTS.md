@@ -21,6 +21,7 @@ Start infrastructure with `docker compose up -d --wait` (if another host contain
 | Frontend dev (Vue) | `127.0.0.1:5173` | Vite proxies `/admin-api` and `/health` to `127.0.0.1:3000` |
 | Frontend dev (React) | `127.0.0.1:5174` | Vite proxies `/admin-api` and `/health` to `127.0.0.1:3000` |
 | Playwright E2E (Vue) | `127.0.0.1:5179` | Starts isolated Vite server with `--strictPort`; requires backend on `3000` |
+| Playwright E2E (React) | `127.0.0.1:5180` | Starts isolated Vite server with `--strictPort`; requires backend on `3000` |
 
 Default platform admin credentials after seed: tenant `1`, username `admin`, password `admin123`.
 

@@ -27,7 +27,7 @@ const viewModules = import.meta.glob<{ default: ComponentType }>('../views/**/*.
 const lazyViewCache = new Map<string, LazyExoticComponent<ComponentType>>();
 
 function getLazyView(componentKey: string): LazyExoticComponent<ComponentType> | null {
-  const cleanKey = componentKey.replace(/^\/+/, '').replace(/\.tsx$/, '');
+  const cleanKey = componentKey.replace(/^\/+/, '').replace(/\.(vue|tsx)$/, '');
   const cached = lazyViewCache.get(cleanKey);
   if (cached) return cached;
   const loader = viewModules[`../views/${cleanKey}.tsx`];
@@ -98,10 +98,10 @@ const PageLoadingFallback: FC = () => (
 const GuestOnly: FC<{ children: ReactNode }> = ({ children }) => {
   const location = useLocation();
   const accessToken = useAuthStore((state) => state.accessToken);
-  const loaded = usePermissionStore((state) => state.loaded);
+  const authenticating = useAuthStore((state) => state.authenticating);
   const token =
     accessToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('accessToken') || '' : '');
-  if (token && loaded) {
+  if (Boolean(token) && !authenticating) {
     return <Navigate to={resolveSafeRedirect(location.search)} replace />;
   }
   return <>{children}</>;

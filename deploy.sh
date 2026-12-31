@@ -42,6 +42,9 @@ echo "Running database migrations before starting backend..."
 docker compose -f docker-compose.prod.yml run --rm --no-deps backend node dist/migrate.js
 
 echo "Starting ${SERVICES[*]} services..."
+if [ "$FRONTEND" != "both" ]; then
+  docker compose -f docker-compose.prod.yml --profile dual rm -sf frontend-react
+fi
 "${COMPOSE_CMD[@]}" up -d --remove-orphans "${SERVICES[@]}"
 
 echo "Waiting for backend readiness..."

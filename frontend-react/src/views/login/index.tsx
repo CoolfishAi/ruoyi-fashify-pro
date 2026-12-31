@@ -39,6 +39,7 @@ export const LoginPage: FC = () => {
   const location = useLocation();
   const setTenantId = useAuthStore((state) => state.setTenantId);
   const setTokens = useAuthStore((state) => state.setTokens);
+  const setAuthenticating = useAuthStore((state) => state.setAuthenticating);
   const clearLocalState = useAuthStore((state) => state.clearLocalState);
   const fetchPermissionInfo = usePermissionStore((state) => state.fetchPermissionInfo);
   const resetPermission = usePermissionStore((state) => state.reset);
@@ -100,6 +101,7 @@ export const LoginPage: FC = () => {
       );
 
       setTenantId(values.tenantId);
+      setAuthenticating(true);
       setTokens(res);
       tokensApplied = true;
 
@@ -122,6 +124,7 @@ export const LoginPage: FC = () => {
         void loadCaptcha();
       }
     } finally {
+      setAuthenticating(false);
       setLoading(false);
     }
   };

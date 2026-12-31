@@ -191,7 +191,7 @@ function generateArtifacts(tableName: string, columns: ColumnMeta[]) {
     `];`,
     '',
     `const ${pascalName}View: FC = () => {`,
-    `  const actionRef = useRef<ActionType>(null);`,
+    `  const actionRef = useRef<ActionType | undefined>(undefined);`,
     '',
     `  const openCreate = () => {`,
     `    /* open modal */`,

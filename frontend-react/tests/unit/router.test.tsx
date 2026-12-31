@@ -66,16 +66,16 @@ describe('Task 4 router guards', () => {
   beforeAll(() => {
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
-      value: vi.fn().mockImplementation((query: string) => ({
+      value: (query: string) => ({
         matches: false,
         media: query,
         onchange: null,
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      })),
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      }),
     });
 
     if (typeof globalThis.ResizeObserver === 'undefined') {
@@ -380,5 +380,66 @@ describe('Task 4 router guards', () => {
     expect(screen.getByTestId('location').textContent).toBe(
       '/login?redirect=%2Finfra%2Fmonitor%3Ftab%3D1'
     );
+  });
+
+  it('redirects already-authenticated user visiting /login directly to /dashboard or safe ?redirect', async () => {
+    localStorage.setItem('accessToken', 'persisted-token');
+    useAuthStore.getState().setTokens({
+      accessToken: 'persisted-token',
+      refreshToken: 'persisted-refresh',
+      expiresTime: Date.now() + 60_000,
+    });
+    expect(usePermissionStore.getState().loaded).toBe(false);
+    expect(useAuthStore.getState().authenticating).toBe(false);
+
+    apiMocks.getAdminApiSystemAuthGetPermissionInfo.mockResolvedValue({
+      data: {
+        user: {
+          id: 1,
+          username: 'admin',
+          nickname: '超级管理员',
+          avatar: '',
+          deptId: 1,
+          tenantId: 1,
+          isPlatformAdmin: true,
+        },
+        roles: ['super_admin'],
+        permissions: ['*:*:*'],
+        menus: [
+          {
+            id: 10,
+            name: '系统监控',
+            permission: 'infra:monitor:query',
+            type: 2,
+            path: '/infra/monitor',
+            component: 'infra/monitor/index',
+          },
+        ],
+      },
+    });
+
+    const firstRender = render(
+      <MemoryRouter initialEntries={['/login']}>
+        <AppRoutes />
+        <LocationProbe />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe('/dashboard');
+    });
+    firstRender.unmount();
+
+    usePermissionStore.getState().reset();
+    render(
+      <MemoryRouter initialEntries={['/login?redirect=%2Finfra%2Fmonitor']}>
+        <AppRoutes />
+        <LocationProbe />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe('/infra/monitor');
+    });
   });
 });

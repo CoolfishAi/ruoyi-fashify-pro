@@ -65,6 +65,7 @@ interface MenuTreeSelectNode {
   title: string;
   value: number;
   key: number;
+  disabled?: boolean;
   children?: MenuTreeSelectNode[];
 }
 
@@ -103,13 +104,23 @@ function collectExpandableIds(nodes: MenuRow[]): Key[] {
   return keys;
 }
 
-function toMenuSelectTree(nodes: MenuRow[]): MenuTreeSelectNode[] {
-  return nodes.map((node) => ({
-    title: node.name,
-    value: node.id,
-    key: node.id,
-    children: node.children?.length ? toMenuSelectTree(node.children) : undefined,
-  }));
+function toMenuSelectTree(
+  nodes: MenuRow[],
+  editingId: number,
+  ancestorDisabled = false
+): MenuTreeSelectNode[] {
+  return nodes.map((node) => {
+    const disabled = ancestorDisabled || (editingId > 0 && node.id === editingId);
+    return {
+      title: node.name,
+      value: node.id,
+      key: node.id,
+      disabled,
+      children: node.children?.length
+        ? toMenuSelectTree(node.children, editingId, disabled)
+        : undefined,
+    };
+  });
 }
 
 interface MenuFormContentProps {
@@ -301,10 +312,10 @@ export default function SystemMenuPage() {
         title: '顶级目录',
         value: 0,
         key: 0,
-        children: toMenuSelectTree(treeData),
+        children: toMenuSelectTree(treeData, editingId),
       },
     ],
-    [treeData]
+    [treeData, editingId]
   );
 
   const handleResetSearch = () => {
@@ -351,10 +362,43 @@ export default function SystemMenuPage() {
   };
 
   const handleSubmit = async (values: MenuFormValues) => {
-    const payload: MenuFormValues = {
-      ...modalInitialValues,
-      ...values,
+    const base = {
+      parentId: values.parentId ?? 0,
+      name: values.name,
+      type: values.type,
+      sort: values.sort ?? 0,
+      status: values.status ?? 0,
     };
+    const payload: MenuFormValues =
+      values.type === 1
+        ? {
+            ...base,
+            icon: values.icon ?? '',
+            path: values.path ?? '',
+            component: '',
+            permission: '',
+            visible: values.visible ?? true,
+            keepAlive: false,
+          }
+        : values.type === 3
+          ? {
+              ...base,
+              icon: '',
+              path: '',
+              component: '',
+              permission: values.permission ?? '',
+              visible: true,
+              keepAlive: false,
+            }
+          : {
+              ...base,
+              icon: values.icon ?? '',
+              path: values.path ?? '',
+              component: values.component ?? '',
+              permission: values.permission ?? '',
+              visible: values.visible ?? true,
+              keepAlive: values.keepAlive ?? true,
+            };
     setSubmitting(true);
     try {
       if (editingId) {

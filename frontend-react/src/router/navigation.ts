@@ -31,8 +31,8 @@ export function resolveSafeRedirect(search: string): string {
     rawRedirect &&
     rawRedirect.startsWith('/') &&
     !rawRedirect.startsWith('//') &&
-    rawRedirect !== '/login' &&
-    !rawRedirect.startsWith('/login?')
+    !rawRedirect.startsWith('/\\') &&
+    !/^\/login(?:[?#]|$)/.test(rawRedirect)
   ) {
     return rawRedirect;
   }

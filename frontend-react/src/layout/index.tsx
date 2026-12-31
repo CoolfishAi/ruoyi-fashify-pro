@@ -124,9 +124,9 @@ export const MainLayout: FC = () => {
 
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
-      void document.documentElement.requestFullscreen?.();
+      void document.documentElement.requestFullscreen?.().catch(() => {});
     } else {
-      void document.exitFullscreen?.();
+      void document.exitFullscreen?.().catch(() => {});
     }
   };
 

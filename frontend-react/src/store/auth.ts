@@ -17,8 +17,10 @@ export interface AuthState {
   expiresTime: number;
   tenantId: string;
   user: AuthUserProfile | null;
+  authenticating: boolean;
   setTenantId: (nextTenantId: string | number) => void;
   setTokens: (payload: { accessToken: string; refreshToken: string; expiresTime: number }) => void;
+  setAuthenticating: (val: boolean) => void;
   setUser: (profile: AuthUserProfile) => void;
   clearLocalState: () => void;
   logout: () => Promise<void>;
@@ -31,6 +33,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   expiresTime: typeof localStorage !== 'undefined' ? Number(localStorage.getItem('expiresTime') || 0) : 0,
   tenantId: typeof localStorage !== 'undefined' ? localStorage.getItem('tenantId') || '1' : '1',
   user: null,
+  authenticating: false,
 
   setTenantId: (nextTenantId) => {
     const value = String(nextTenantId);
@@ -49,6 +52,10 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     });
   },
 
+  setAuthenticating: (val) => {
+    set({ authenticating: val });
+  },
+
   setUser: (profile) => {
     set({ user: profile });
   },
@@ -63,6 +70,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       refreshToken: '',
       expiresTime: 0,
       user: null,
+      authenticating: false,
     });
   },
 

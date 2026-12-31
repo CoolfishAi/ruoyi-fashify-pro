@@ -141,7 +141,7 @@ export default function InfraCodegenPage() {
           <Spin spinning={previewLoading}>
             {!preview ? (
               <div className="py-24 text-center text-slate-400 text-sm">
-                请从左侧选择一张 PostgreSQL 表，自动生成 Drizzle Schema、Fastify 路由、Vue 3 页面与菜单 SQL
+                请从左侧选择一张 PostgreSQL 表，自动生成 Drizzle Schema、Fastify 路由、Vue 3 / React 19 页面与菜单 SQL
               </div>
             ) : (
               <div>

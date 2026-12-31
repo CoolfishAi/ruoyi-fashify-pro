@@ -14,7 +14,7 @@ export function useDict(dictType: string): {
   useEffect(() => {
     if (!dictType) return;
     if (!useDictStore.getState().dictMap[dictType]) {
-      void loadDict(dictType);
+      void loadDict(dictType).catch(() => {});
     }
   }, [dictType, version, loadDict]);
 
