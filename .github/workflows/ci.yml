@@ -136,7 +136,22 @@ jobs:
           node-version: 22
       - run: pnpm --dir backend install --frozen-lockfile
       - run: pnpm --dir frontend install --frozen-lockfile
-      - run: pnpm --dir frontend exec playwright install --with-deps chromium
+      - name: Get Playwright version
+        id: playwright-version
+        run: |
+          echo "version=$(node -p "require('./frontend/node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - name: Install Playwright Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm --dir frontend exec playwright install --with-deps chromium
+      - name: Install Playwright OS dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm --dir frontend exec playwright install-deps chromium
       - run: pnpm --dir backend db:migrate
       - run: pnpm --dir backend db:seed
       - run: pnpm --dir backend build
