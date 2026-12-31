@@ -41,7 +41,7 @@ router.beforeEach(async (to) => {
       try {
         const info = await permissionStore.fetchPermissionInfo();
         registerDynamicRoutes(info.menus);
-        return { path: to.fullPath, replace: true };
+        return { path: to.path, query: to.query, hash: to.hash, replace: true };
       } catch {
         authStore.clearLocalState();
         permissionStore.reset();

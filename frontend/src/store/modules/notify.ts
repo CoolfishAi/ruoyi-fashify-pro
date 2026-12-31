@@ -20,6 +20,8 @@ export const useNotifyStore = defineStore('notify', () => {
 
   let eventSource: EventSource | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let connecting = false;
+  let disposed = false;
   let retryAttempt = 0;
 
   const hasUnread = computed(() => unreadCount.value > 0);
@@ -50,10 +52,24 @@ export const useNotifyStore = defineStore('notify', () => {
     unreadCount.value = 0;
   }
 
+  function scheduleReconnect() {
+    if (disposed || !localStorage.getItem('accessToken')) return;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    const delay = Math.min(30_000, 2000 * 2 ** retryAttempt);
+    retryAttempt += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      void connectSse();
+    }, delay);
+  }
+
   async function connectSse() {
-    if (eventSource || !localStorage.getItem('accessToken')) return;
+    if (connecting || eventSource || !localStorage.getItem('accessToken')) return;
+    disposed = false;
+    connecting = true;
     try {
       const { ticket } = await http.post<{ ticket: string }>('/system/notify/sse-ticket', {});
+      if (disposed || !localStorage.getItem('accessToken')) return;
       const base = import.meta.env.VITE_API_BASE_URL || '/admin-api';
       const es = new EventSource(`${base}/system/notify/sse?ticket=${encodeURIComponent(ticket)}`);
       eventSource = es;
@@ -77,20 +93,19 @@ export const useNotifyStore = defineStore('notify', () => {
       es.onerror = () => {
         connected.value = false;
         es.close();
-        eventSource = null;
-        if (!localStorage.getItem('accessToken')) return;
-        const delay = Math.min(30_000, 2000 * 2 ** retryAttempt);
-        retryAttempt += 1;
-        reconnectTimer = setTimeout(() => {
-          void connectSse();
-        }, delay);
+        if (eventSource === es) eventSource = null;
+        scheduleReconnect();
       };
     } catch {
       connected.value = false;
+      scheduleReconnect();
+    } finally {
+      connecting = false;
     }
   }
 
   function disconnectSse() {
+    disposed = true;
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;

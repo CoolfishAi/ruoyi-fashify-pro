@@ -16,6 +16,7 @@ import { ok, pageResult } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, idOkSchema, okSchema, pageSchema, toIso } from '@/framework/response/schemas';
 import { authenticate, requirePermission } from '@/framework/security/auth';
+import { SUPER_ADMIN_ROLE_CODE } from '@/framework/security/constants';
 import { buildDataScopeSql, resolveDataScope } from '@/framework/security/data-scope';
 import { invalidateUserPermCache } from '@/framework/security/session';
 import { sysDept } from '@/modules/system/dept/schema';
@@ -78,14 +79,17 @@ async function assertDeptInTenant(tenantId: number, deptId: number) {
   }
 }
 
-async function assertRolesInTenant(tenantId: number, roleIds: number[]) {
+async function assertRolesInTenant(tenantId: number, roleIds: number[], isPlatformAdmin: boolean) {
   if (roleIds.length === 0) return;
   const rows = await db
-    .select({ id: sysRole.id })
+    .select({ id: sysRole.id, code: sysRole.code })
     .from(sysRole)
     .where(and(inArray(sysRole.id, roleIds), eq(sysRole.tenantId, tenantId), eq(sysRole.deleted, false)));
   if (rows.length !== new Set(roleIds).size) {
     throw new BizError(400, '包含无效或跨租户的角色');
+  }
+  if (!isPlatformAdmin && rows.some((r) => r.code === SUPER_ADMIN_ROLE_CODE)) {
+    throw new BizError(403, '仅平台管理员可分配超级管理员角色', 403);
   }
 }
 
@@ -186,10 +190,11 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const tenantId = getCurrentTenantId();
+      const scopeSql = buildDataScopeSql(await resolveDataScope(request.authUser!), sysUser.deptId, sysUser.id);
       const [user] = await db
         .select()
         .from(sysUser)
-        .where(tenantWhere(sysUser, eq(sysUser.id, request.query.id)));
+        .where(tenantWhere(sysUser, eq(sysUser.id, request.query.id), scopeSql));
       if (!user) throw new BizError(404, '用户不存在', 404);
 
       const [dept] = await db
@@ -362,24 +367,24 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       const tenantId = getCurrentTenantId();
       const { roleIds, postIds, password, ...body } = request.body;
 
-      const [tenant] = await db
-        .select({ accountCount: sysTenant.accountCount })
-        .from(sysTenant)
-        .where(and(eq(sysTenant.id, tenantId), eq(sysTenant.deleted, false)));
-      const [{ total: currentUsers }] = await db
-        .select({ total: count() })
-        .from(sysUser)
-        .where(tenantWhere(sysUser));
-      if (tenant && currentUsers >= tenant.accountCount) {
-        throw new BizError(400, `当前租户账号额度已达上限 (${tenant.accountCount})`);
-      }
-
       await assertDeptInTenant(tenantId, body.deptId);
-      await assertRolesInTenant(tenantId, roleIds);
+      await assertRolesInTenant(tenantId, roleIds, Boolean(request.authUser?.isPlatformAdmin));
       await assertPostsInTenant(tenantId, postIds);
 
       const passwordHash = await bcrypt.hash(password, 10);
       const created = await db.transaction(async (tx) => {
+        const [tenant] = await tx
+          .select({ accountCount: sysTenant.accountCount })
+          .from(sysTenant)
+          .where(and(eq(sysTenant.id, tenantId), eq(sysTenant.deleted, false)));
+        const [{ total: currentUsers }] = await tx
+          .select({ total: count() })
+          .from(sysUser)
+          .where(tenantWhere(sysUser));
+        if (tenant && currentUsers >= tenant.accountCount) {
+          throw new BizError(400, `当前租户账号额度已达上限 (${tenant.accountCount})`);
+        }
+
         const [u] = await tx
           .insert(sysUser)
           .values({
@@ -430,18 +435,22 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
     async (request) => {
       const tenantId = getCurrentTenantId();
       const { id, roleIds, postIds, ...body } = request.body;
+      const scopeSql = buildDataScopeSql(await resolveDataScope(request.authUser!), sysUser.deptId, sysUser.id);
 
       const [existing] = await db
         .select()
         .from(sysUser)
-        .where(tenantWhere(sysUser, eq(sysUser.id, id)));
+        .where(tenantWhere(sysUser, eq(sysUser.id, id), scopeSql));
       if (!existing) throw new BizError(404, '用户不存在', 404);
+      if (existing.id === 1 && !request.authUser?.isPlatformAdmin) {
+        throw new BizError(403, '仅平台管理员可修改初始管理员', 403);
+      }
       if (existing.id === 1 && body.status !== 0) {
         throw new BizError(400, '不能停用初始平台管理员');
       }
 
       await assertDeptInTenant(tenantId, body.deptId);
-      if (roleIds) await assertRolesInTenant(tenantId, roleIds);
+      if (roleIds) await assertRolesInTenant(tenantId, roleIds, Boolean(request.authUser?.isPlatformAdmin));
       if (postIds) await assertPostsInTenant(tenantId, postIds);
 
       await db.transaction(async (tx) => {
@@ -492,13 +501,14 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const tenantId = getCurrentTenantId();
+      const scopeSql = buildDataScopeSql(await resolveDataScope(request.authUser!), sysUser.deptId, sysUser.id);
       if (request.body.id === 1 && request.body.status !== 0) {
         throw new BizError(400, '不能停用初始平台管理员');
       }
       const updated = await db
         .update(sysUser)
         .set({ status: request.body.status, ...auditUpdateFields() })
-        .where(tenantWhere(sysUser, eq(sysUser.id, request.body.id)))
+        .where(tenantWhere(sysUser, eq(sysUser.id, request.body.id), scopeSql))
         .returning({ id: sysUser.id });
       if (updated.length === 0) throw new BizError(404, '用户不存在', 404);
       await invalidateUserPermCache(app.redis, tenantId, request.body.id);
@@ -520,11 +530,15 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (request) => {
+      if (request.body.id === 1 && !request.authUser?.isPlatformAdmin) {
+        throw new BizError(403, '仅平台管理员可重置初始管理员密码', 403);
+      }
+      const scopeSql = buildDataScopeSql(await resolveDataScope(request.authUser!), sysUser.deptId, sysUser.id);
       const passwordHash = await bcrypt.hash(request.body.password, 10);
       const updated = await db
         .update(sysUser)
         .set({ password: passwordHash, ...auditUpdateFields() })
-        .where(tenantWhere(sysUser, eq(sysUser.id, request.body.id)))
+        .where(tenantWhere(sysUser, eq(sysUser.id, request.body.id), scopeSql))
         .returning({ id: sysUser.id });
       if (updated.length === 0) throw new BizError(404, '用户不存在', 404);
       return ok(true);
@@ -547,13 +561,17 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
     async (request) => {
       const tenantId = getCurrentTenantId();
       const { userId, roleIds } = request.body;
+      if (userId === 1 && !request.authUser?.isPlatformAdmin) {
+        throw new BizError(403, '仅平台管理员可变更初始管理员角色', 403);
+      }
+      const scopeSql = buildDataScopeSql(await resolveDataScope(request.authUser!), sysUser.deptId, sysUser.id);
       const [user] = await db
         .select({ id: sysUser.id })
         .from(sysUser)
-        .where(tenantWhere(sysUser, eq(sysUser.id, userId)));
+        .where(tenantWhere(sysUser, eq(sysUser.id, userId), scopeSql));
       if (!user) throw new BizError(404, '用户不存在', 404);
 
-      await assertRolesInTenant(tenantId, roleIds);
+      await assertRolesInTenant(tenantId, roleIds, Boolean(request.authUser?.isPlatformAdmin));
 
       await db.transaction(async (tx) => {
         await tx
@@ -587,10 +605,11 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       if (id === 1) throw new BizError(400, '不能删除初始平台管理员');
       if (id === request.authUser?.userId) throw new BizError(400, '不能删除当前登录账号');
 
+      const scopeSql = buildDataScopeSql(await resolveDataScope(request.authUser!), sysUser.deptId, sysUser.id);
       const deleted = await db
         .update(sysUser)
         .set(softDeleteValues())
-        .where(tenantWhere(sysUser, eq(sysUser.id, id)))
+        .where(tenantWhere(sysUser, eq(sysUser.id, id), scopeSql))
         .returning({ id: sysUser.id });
       if (deleted.length === 0) throw new BizError(404, '用户不存在', 404);
 
@@ -724,6 +743,16 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       let skipped = 0;
       const errors: string[] = [];
 
+      const [tenant] = await db
+        .select({ accountCount: sysTenant.accountCount })
+        .from(sysTenant)
+        .where(and(eq(sysTenant.id, tenantId), eq(sysTenant.deleted, false)));
+      const [{ total: initialCount }] = await db
+        .select({ total: count() })
+        .from(sysUser)
+        .where(tenantWhere(sysUser));
+      let runningCount = initialCount;
+
       const [defaultDept] = await db
         .select({ id: sysDept.id })
         .from(sysDept)
@@ -734,6 +763,11 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
         const line = i + 2;
+        if (tenant && runningCount >= tenant.accountCount) {
+          skipped++;
+          errors.push(`第 ${line} 行: 已达到租户账号额度上限 (${tenant.accountCount})`);
+          continue;
+        }
         if (!row.username || !row.nickname || !row.password || row.password.length < 6) {
           skipped++;
           errors.push(`第 ${line} 行: 用户名、昵称或密码(至少6位)无效`);
@@ -761,6 +795,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
           ...auditCreateFields(),
         });
         created++;
+        runningCount++;
       }
 
       return ok({ created, skipped, errors });

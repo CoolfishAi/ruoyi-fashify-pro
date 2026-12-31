@@ -12,7 +12,7 @@ import {
 import { ok, pageResult } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, idOkSchema, okSchema, pageSchema, toIso } from '@/framework/response/schemas';
-import { authenticate, requirePermission } from '@/framework/security/auth';
+import { authenticate, requirePermission, requirePlatformAdmin } from '@/framework/security/auth';
 import { redisKeys } from '@/framework/security/constants';
 import { invalidateByPattern } from '@/framework/security/session';
 import { sysDictData, sysDictType } from './schema';
@@ -90,7 +90,7 @@ export const dictRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post(
     '/type/create',
     {
-      preHandler: [requirePermission('system:dict:create')],
+      preHandler: [requirePlatformAdmin(), requirePermission('system:dict:create')],
       schema: {
         tags: ['字典管理'],
         body: z.object({
@@ -115,7 +115,7 @@ export const dictRoutes: FastifyPluginAsyncZod = async (app) => {
   app.put(
     '/type/update',
     {
-      preHandler: [requirePermission('system:dict:update')],
+      preHandler: [requirePlatformAdmin(), requirePermission('system:dict:update')],
       schema: {
         tags: ['字典管理'],
         body: z.object({
@@ -143,7 +143,7 @@ export const dictRoutes: FastifyPluginAsyncZod = async (app) => {
   app.delete(
     '/type/delete',
     {
-      preHandler: [requirePermission('system:dict:delete')],
+      preHandler: [requirePlatformAdmin(), requirePermission('system:dict:delete')],
       schema: {
         tags: ['字典管理'],
         querystring: z.object({ id: z.coerce.number().int().positive() }),
@@ -262,7 +262,7 @@ export const dictRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post(
     '/data/create',
     {
-      preHandler: [requirePermission('system:dict:create')],
+      preHandler: [requirePlatformAdmin(), requirePermission('system:dict:create')],
       schema: {
         tags: ['字典管理'],
         body: z.object({
@@ -291,7 +291,7 @@ export const dictRoutes: FastifyPluginAsyncZod = async (app) => {
   app.put(
     '/data/update',
     {
-      preHandler: [requirePermission('system:dict:update')],
+      preHandler: [requirePlatformAdmin(), requirePermission('system:dict:update')],
       schema: {
         tags: ['字典管理'],
         body: z.object({
@@ -323,7 +323,7 @@ export const dictRoutes: FastifyPluginAsyncZod = async (app) => {
   app.delete(
     '/data/delete',
     {
-      preHandler: [requirePermission('system:dict:delete')],
+      preHandler: [requirePlatformAdmin(), requirePermission('system:dict:delete')],
       schema: {
         tags: ['字典管理'],
         querystring: z.object({ id: z.coerce.number().int().positive() }),
@@ -345,7 +345,7 @@ export const dictRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post(
     '/refresh-cache',
     {
-      preHandler: [requirePermission('system:dict:update')],
+      preHandler: [requirePlatformAdmin(), requirePermission('system:dict:update')],
       schema: {
         tags: ['字典管理'],
         response: { 200: booleanOkSchema },

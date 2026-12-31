@@ -46,9 +46,8 @@ class SseManager {
 
   async consumeTicket(redis: Redis, ticket: string): Promise<{ tenantId: number; userId: number } | null> {
     const key = redisKeys.sseTicket(ticket);
-    const raw = await redis.get(key);
+    const raw = await redis.getdel(key);
     if (!raw) return null;
-    await redis.del(key);
     try {
       return JSON.parse(raw) as { tenantId: number; userId: number };
     } catch {

@@ -14,6 +14,7 @@ import {
   clearLoginFailure,
   consumeRefreshToken,
   createMathCaptcha,
+  isTokenBlacklisted,
   loadUserAuthContext,
   parseDurationToSeconds,
   recordLoginFailure,
@@ -225,6 +226,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
         app.redis,
         {
           jti: accessJti,
+          refreshJti,
           userId: user.id,
           username: user.username,
           nickname: user.nickname,
@@ -279,7 +281,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
       }
 
       const stored = await consumeRefreshToken(app.redis, decoded.jti);
-      if (!stored) {
+      if (!stored || (await isTokenBlacklisted(app.redis, stored.accessJti))) {
         throw new BizError(401, '刷新令牌已失效，请重新登录', 401);
       }
 
@@ -323,6 +325,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
         app.redis,
         {
           jti: newAccessJti,
+          refreshJti: newRefreshJti,
           userId: authUser.userId,
           username: authUser.username,
           nickname: authUser.nickname,

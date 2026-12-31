@@ -46,7 +46,24 @@ async function handleUnauthorizedRedirect() {
   localStorage.removeItem('expiresTime');
   showErrorToast('登录已过期，请重新登录');
   try {
-    const { default: router } = await import('@/router');
+    const [
+      { default: router, resetDynamicRoutes },
+      { useAuthStore },
+      { usePermissionStore },
+      { useTagsViewStore },
+      { useNotifyStore },
+    ] = await Promise.all([
+      import('@/router'),
+      import('@/store/modules/auth'),
+      import('@/store/modules/permission'),
+      import('@/store/modules/tagsView'),
+      import('@/store/modules/notify'),
+    ]);
+    useAuthStore().clearLocalState();
+    usePermissionStore().reset();
+    useTagsViewStore().reset();
+    useNotifyStore().reset();
+    resetDynamicRoutes();
     const current = router.currentRoute.value;
     if (current.path !== '/login') {
       await router.replace({ path: '/login', query: { redirect: current.fullPath } });

@@ -4,7 +4,7 @@ import { pool } from '@/framework/database';
 import { ok } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { okSchema } from '@/framework/response/schemas';
-import { requirePermission } from '@/framework/security/auth';
+import { requirePermission, requirePlatformAdmin } from '@/framework/security/auth';
 
 interface ColumnMeta {
   columnName: string;
@@ -73,8 +73,8 @@ function generateArtifacts(tableName: string, columns: ColumnMeta[]) {
     `import { db } from '@/framework/database';`,
     `import { auditCreateFields, auditUpdateFields, ${hasTenant ? 'tenantWhere' : 'notDeletedWhere'}, softDeleteValues } from '@/framework/database/tenant-repository';`,
     `import { ok, pageResult } from '@/framework/response';`,
-    `import { booleanOkSchema, idOkSchema, pageSchema } from '@/framework/response/schemas';`,
-    `import { requirePermission } from '@/framework/security/auth';`,
+    `import { booleanOkSchema, idOkSchema, pageSchema, toIso } from '@/framework/response/schemas';`,
+    `import { requirePermission, requirePlatformAdmin } from '@/framework/security/auth';`,
     `import { ${varName} } from './schema';`,
     '',
     `const itemSchema = z.object({`,
@@ -95,7 +95,10 @@ function generateArtifacts(tableName: string, columns: ColumnMeta[]) {
     `    const whereClause = ${hasTenant ? 'tenantWhere' : 'notDeletedWhere'}(${varName});`,
     `    const [{ total }] = await db.select({ total: count() }).from(${varName}).where(whereClause);`,
     `    const rows = await db.select().from(${varName}).where(whereClause).orderBy(desc(${varName}.id)).limit(pageSize).offset((pageNo - 1) * pageSize);`,
-    `    return pageResult(rows, total);`,
+    `    return pageResult(rows.map((r) => ({ ...r${bizCols
+      .filter((c) => c.dataType.includes('timestamp'))
+      .map((c) => `, ${toCamel(c.columnName)}: toIso(r.${toCamel(c.columnName)})`)
+      .join('')} })), total);`,
     `  });`,
     '',
     `  app.post('/create', {`,
@@ -173,7 +176,7 @@ export const codegenRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     '/tables',
     {
-      preHandler: [requirePermission('infra:codegen:query')],
+      preHandler: [requirePlatformAdmin(), requirePermission('infra:codegen:query')],
       schema: {
         tags: ['代码生成'],
         response: {
@@ -210,7 +213,7 @@ export const codegenRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     '/preview',
     {
-      preHandler: [requirePermission('infra:codegen:query')],
+      preHandler: [requirePlatformAdmin(), requirePermission('infra:codegen:query')],
       schema: {
         tags: ['代码生成'],
         querystring: z.object({

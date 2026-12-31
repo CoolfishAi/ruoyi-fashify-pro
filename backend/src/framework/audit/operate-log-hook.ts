@@ -3,7 +3,19 @@ import { db } from '@/framework/database';
 import { infraOperateLog } from '@/modules/infra/log/schema';
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-const SENSITIVE_KEYS = new Set(['password', 'oldPassword', 'newPassword', 'refreshToken', 'accessToken', 'secret']);
+const SENSITIVE_KEYS = new Set([
+  'password',
+  'oldPassword',
+  'newPassword',
+  'adminPassword',
+  'refreshToken',
+  'accessToken',
+  'token',
+  'authorization',
+  'cookie',
+  'captchaCode',
+  'secret',
+]);
 
 function sanitizePayload(value: unknown, depth = 0): unknown {
   if (depth > 4 || value === null || value === undefined) return value;
@@ -44,11 +56,15 @@ export function registerOperateLogHook(app: FastifyInstance) {
 
     const duration = request.requestStartTime ? Date.now() - request.requestStartTime : 0;
     const authUser = request.authUser;
-    const tenantId = authUser?.tenantId ?? Number(request.headers['tenant-id'] ?? 1);
-    const detail = JSON.stringify({
+    const tenantId = authUser?.tenantId ?? 1;
+    const rawDetail = JSON.stringify({
       query: sanitizePayload(request.query),
       body: sanitizePayload(request.body),
-    }).slice(0, 2000);
+    });
+    const detail =
+      rawDetail.length <= 2000
+        ? rawDetail
+        : JSON.stringify({ truncated: true, preview: rawDetail.slice(0, 1800) });
 
     try {
       await db.insert(infraOperateLog).values({

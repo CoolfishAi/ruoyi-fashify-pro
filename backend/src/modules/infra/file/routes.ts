@@ -1,4 +1,4 @@
-import { count, desc, eq, ilike } from 'drizzle-orm';
+import { and, count, desc, eq, ilike } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { getCurrentTenantId } from '@/framework/context/request-context';
@@ -104,7 +104,7 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
   app.post(
     '/upload',
     {
-      preHandler: [authenticate],
+      preHandler: [requirePermission('infra:file:create')],
       schema: {
         tags: ['文件空间'],
         querystring: z.object({
@@ -172,8 +172,11 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
       const [meta] = await db
         .select({ mimeType: infraFile.mimeType, name: infraFile.name })
         .from(infraFile)
-        .where(eq(infraFile.path, rawPath))
+        .where(and(eq(infraFile.path, rawPath), eq(infraFile.deleted, false)))
         .limit(1);
+      if (!meta) {
+        return reply.status(404).send({ code: 404, data: null, msg: '文件不存在' });
+      }
 
       const driver = getStorageDriver();
       const fileData = await driver.read(rawPath);
@@ -181,9 +184,22 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
         return reply.status(404).send({ code: 404, data: null, msg: '文件不存在' });
       }
 
+      const contentType = meta.mimeType || fileData.contentType || 'application/octet-stream';
+      const lowerMime = contentType.toLowerCase();
+      const isActiveScriptable =
+        lowerMime.includes('html') ||
+        lowerMime.includes('svg') ||
+        lowerMime.includes('javascript') ||
+        lowerMime.includes('xml');
+
       reply
-        .header('Content-Type', meta?.mimeType ?? fileData.contentType ?? 'application/octet-stream')
+        .header('Content-Type', isActiveScriptable ? 'application/octet-stream' : contentType)
+        .header('X-Content-Type-Options', 'nosniff')
+        .header('Content-Security-Policy', "default-src 'none'; sandbox")
         .header('Cache-Control', 'public, max-age=86400');
+      if (isActiveScriptable) {
+        reply.header('Content-Disposition', `attachment; filename="${meta.name.replace(/["\r\n]/g, '_')}"`);
+      }
       return reply.send(fileData.buffer);
     }
   );

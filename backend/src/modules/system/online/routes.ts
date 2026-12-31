@@ -5,6 +5,7 @@ import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, pageSchema } from '@/framework/response/schemas';
 import { requirePermission } from '@/framework/security/auth';
 import {
+  consumeRefreshToken,
   listOnlineSessions,
   parseDurationToSeconds,
   revokeAccessSession,
@@ -69,6 +70,9 @@ export const onlineRoutes: FastifyPluginAsyncZod = async (app) => {
       }
       const accessTtl = parseDurationToSeconds(process.env.JWT_ACCESS_EXPIRES_IN ?? '2h', 7200);
       await revokeAccessSession(app.redis, target.jti, accessTtl);
+      if (target.refreshJti) {
+        await consumeRefreshToken(app.redis, target.refreshJti);
+      }
       return ok(true);
     }
   );

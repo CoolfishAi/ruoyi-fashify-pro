@@ -79,13 +79,16 @@ const SEED_MENUS = [
 async function seed() {
   console.log('Seeding initial RuoYi-Fastify-Pro data...');
 
+  const platformOnlyMenuIds = new Set([16, 23, 24, 25]);
   await db
     .insert(sysTenantPackage)
     .values({
       id: 1,
       name: '默认标准套餐',
       status: 0,
-      menuIds: SEED_MENUS.filter((m) => m.id !== 16 && m.parentId !== 16).map((m) => m.id),
+      menuIds: SEED_MENUS.filter(
+        (m) => !platformOnlyMenuIds.has(m.id) && !platformOnlyMenuIds.has(m.parentId)
+      ).map((m) => m.id),
       remark: '普通租户默认可用功能套餐',
     })
     .onConflictDoNothing();

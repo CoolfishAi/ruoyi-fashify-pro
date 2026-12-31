@@ -1,5 +1,5 @@
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
-import { dirname, extname, join, resolve } from 'node:path';
+import { dirname, extname, join, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
@@ -36,7 +36,7 @@ class LocalStorageDriver implements StorageDriver {
   private resolveSafePath(storagePath: string): string {
     const clean = storagePath.replace(/^\/+/, '');
     const full = resolve(this.rootDir, clean);
-    if (!full.startsWith(this.rootDir)) {
+    if (full !== this.rootDir && !full.startsWith(`${this.rootDir}${sep}`)) {
       throw new Error('Invalid storage path');
     }
     return full;

@@ -109,6 +109,28 @@ describe('RBAC, Data Scope, Multi-Tenancy Isolation & Soft Delete', () => {
     });
     expect(usersRes.statusCode).toBe(200);
     expect(usersRes.json().data.total).toBe(1);
+
+    // Tenant admin cannot mutate global dicts or introspect platform DB/server
+    const dictMutate = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/dict/refresh-cache',
+      headers: { Authorization: `Bearer ${tenantAdminToken}`, 'tenant-id': String(createdTenantId) },
+    });
+    expect(dictMutate.statusCode).toBe(403);
+
+    const codegenRes = await app.inject({
+      method: 'GET',
+      url: '/admin-api/infra/codegen/tables',
+      headers: { Authorization: `Bearer ${tenantAdminToken}`, 'tenant-id': String(createdTenantId) },
+    });
+    expect(codegenRes.statusCode).toBe(403);
+
+    const serverRes = await app.inject({
+      method: 'GET',
+      url: '/admin-api/infra/monitor/server',
+      headers: { Authorization: `Bearer ${tenantAdminToken}`, 'tenant-id': String(createdTenantId) },
+    });
+    expect(serverRes.statusCode).toBe(403);
   });
 
   it('returns 409 on duplicate unique key instead of 500', async () => {
@@ -168,7 +190,7 @@ describe('RBAC, Data Scope, Multi-Tenancy Isolation & Soft Delete', () => {
     });
     selfUserToken = uLogin.json().data.accessToken;
 
-    // SELF scope user only sees themselves in /user/page
+    // SELF scope user only sees themselves in /user/page and cannot fetch admin via /user/get
     const listRes = await app.inject({
       method: 'GET',
       url: '/admin-api/system/user/page?pageNo=1&pageSize=20',
@@ -178,6 +200,13 @@ describe('RBAC, Data Scope, Multi-Tenancy Isolation & Soft Delete', () => {
     const list = listRes.json().data.list;
     expect(list.length).toBe(1);
     expect(list[0].id).toBe(selfUserId);
+
+    const getOtherRes = await app.inject({
+      method: 'GET',
+      url: '/admin-api/system/user/get?id=1',
+      headers: { Authorization: `Bearer ${selfUserToken}` },
+    });
+    expect(getOtherRes.statusCode).toBe(404);
 
     // Filtered /get-permission-info only returns System -> User menu
     const permRes = await app.inject({

@@ -6,7 +6,7 @@ import { db, pool } from '@/framework/database';
 import { notDeletedWhere, tenantWhere } from '@/framework/database/tenant-repository';
 import { ok } from '@/framework/response';
 import { okSchema, toIso } from '@/framework/response/schemas';
-import { authenticate, requirePermission } from '@/framework/security/auth';
+import { authenticate, requirePermission, requirePlatformAdmin } from '@/framework/security/auth';
 import { listOnlineSessions } from '@/framework/security/session';
 import { infraConfig } from '@/modules/infra/config/schema';
 import { infraFile } from '@/modules/infra/file/schema';
@@ -180,9 +180,9 @@ export const monitorRoutes: FastifyPluginAsyncZod = async (app) => {
           users,
           roles,
           tenants: authUser.isPlatformAdmin ? tenants : 1,
-          configs,
+          configs: authUser.isPlatformAdmin ? configs : 0,
           files,
-          jobs,
+          jobs: authUser.isPlatformAdmin ? jobs : 0,
           onlineUsers: onlineSessions.length,
         },
         recentLogs: recentLogRows.map((r) => ({
@@ -207,7 +207,7 @@ export const monitorRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     '/server',
     {
-      preHandler: [requirePermission('infra:monitor:query')],
+      preHandler: [requirePlatformAdmin(), requirePermission('infra:monitor:query')],
       schema: {
         tags: ['系统监控'],
         response: {
@@ -257,7 +257,7 @@ export const monitorRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     '/redis',
     {
-      preHandler: [requirePermission('infra:monitor:query')],
+      preHandler: [requirePlatformAdmin(), requirePermission('infra:monitor:query')],
       schema: {
         tags: ['系统监控'],
         response: {

@@ -80,6 +80,8 @@ describe('P1-P3 Infra: Dict, Storage, Excel, Jobs, Notify SSE, Monitor, Codegen 
     const fetchRes = await app.inject({ method: 'GET', url: file.url });
     expect(fetchRes.statusCode).toBe(200);
     expect(fetchRes.body).toBe(content);
+    expect(fetchRes.headers['x-content-type-options']).toBe('nosniff');
+    expect(fetchRes.headers['content-security-policy']).toContain('sandbox');
 
     const delRes = await app.inject({
       method: 'DELETE',
@@ -87,6 +89,10 @@ describe('P1-P3 Infra: Dict, Storage, Excel, Jobs, Notify SSE, Monitor, Codegen 
       headers: { Authorization: `Bearer ${adminToken}` },
     });
     expect(delRes.statusCode).toBe(200);
+
+    // Deleted file is no longer served
+    const afterDelFetch = await app.inject({ method: 'GET', url: file.url });
+    expect(afterDelFetch.statusCode).toBe(404);
   });
 
   it('Job manual trigger runs handler and logs execution', async () => {

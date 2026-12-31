@@ -52,8 +52,14 @@ export async function buildApp() {
   const isDev = process.env.NODE_ENV === 'development';
   const { accessSecret, refreshSecret } = resolveJwtSecrets();
 
+  const trustProxy = process.env.TRUST_PROXY
+    ? process.env.TRUST_PROXY === 'true'
+      ? true
+      : process.env.TRUST_PROXY
+    : (_address: string, hop: number) => hop <= 1;
+
   const app = Fastify({
-    trustProxy: true,
+    trustProxy,
     logger: isTest
       ? false
       : {
@@ -96,7 +102,8 @@ export async function buildApp() {
   const metricsToken = process.env.METRICS_TOKEN;
   if (metricsToken) {
     app.addHook('onRequest', async (request, reply) => {
-      if (request.url === '/metrics' && request.headers.authorization !== `Bearer ${metricsToken}`) {
+      const pathname = request.url.split('?')[0];
+      if (pathname === '/metrics' && request.headers.authorization !== `Bearer ${metricsToken}`) {
         return reply.status(401).send({ code: 401, data: null, msg: 'Unauthorized metrics access' });
       }
     });

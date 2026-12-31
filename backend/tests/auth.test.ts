@@ -142,4 +142,54 @@ describe('Auth, Token Rotation, Blacklist & Online Sessions', () => {
     });
     expect(afterLogout.statusCode).toBe(401);
   });
+
+  it('force-logout revokes both the active access token and its paired refresh token', async () => {
+    const login1 = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/auth/login',
+      headers: { 'tenant-id': '1' },
+      payload: { username: 'admin', password: 'admin123' },
+    });
+    const victimAccess = login1.json().data.accessToken as string;
+    const victimRefresh = login1.json().data.refreshToken as string;
+
+    const login2 = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/auth/login',
+      headers: { 'tenant-id': '1' },
+      payload: { username: 'admin', password: 'admin123' },
+    });
+    const operatorAccess = login2.json().data.accessToken as string;
+
+    const onlineRes = await app.inject({
+      method: 'GET',
+      url: '/admin-api/system/online/page?pageNo=1&pageSize=50',
+      headers: { Authorization: `Bearer ${operatorAccess}` },
+    });
+    const sessions = onlineRes.json().data.list as Array<{ jti: string }>;
+    // Decode victim jti from JWT payload
+    const victimPayload = JSON.parse(Buffer.from(victimAccess.split('.')[1], 'base64url').toString('utf8')) as { jti: string };
+    expect(sessions.some((s) => s.jti === victimPayload.jti)).toBe(true);
+
+    const kickRes = await app.inject({
+      method: 'DELETE',
+      url: `/admin-api/system/online/force-logout?jti=${victimPayload.jti}`,
+      headers: { Authorization: `Bearer ${operatorAccess}` },
+    });
+    expect(kickRes.statusCode).toBe(200);
+
+    const kickedAccess = await app.inject({
+      method: 'GET',
+      url: '/admin-api/system/user/page',
+      headers: { Authorization: `Bearer ${victimAccess}` },
+    });
+    expect(kickedAccess.statusCode).toBe(401);
+
+    const kickedRefresh = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/auth/refresh-token',
+      payload: { refreshToken: victimRefresh },
+    });
+    expect(kickedRefresh.statusCode).toBe(401);
+  });
 });

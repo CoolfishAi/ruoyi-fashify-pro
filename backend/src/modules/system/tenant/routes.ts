@@ -159,6 +159,9 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const { adminUsername, adminPassword, expireTime, ...body } = request.body;
+      if (Boolean(adminUsername) !== Boolean(adminPassword)) {
+        throw new BizError(400, '初始管理员用户名与密码必须同时填写或同时留空');
+      }
       const [pkg] = await db
         .select()
         .from(sysTenantPackage)
@@ -267,6 +270,12 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
       }
       const parsedExpire = new Date(expireTime);
       if (Number.isNaN(parsedExpire.getTime())) throw new BizError(400, '过期时间格式无效');
+
+      const [pkg] = await db
+        .select({ id: sysTenantPackage.id })
+        .from(sysTenantPackage)
+        .where(notDeletedWhere(sysTenantPackage, eq(sysTenantPackage.id, body.packageId)));
+      if (!pkg) throw new BizError(400, '所选租户套餐不存在');
 
       const updated = await db
         .update(sysTenant)

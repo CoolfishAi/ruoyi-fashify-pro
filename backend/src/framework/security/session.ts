@@ -31,6 +31,7 @@ export interface AuthUserContext {
 
 export interface OnlineSessionInfo {
   jti: string;
+  refreshJti?: string;
   userId: number;
   username: string;
   nickname: string;
@@ -91,9 +92,8 @@ export async function loadUserAuthContext(
       .select()
       .from(sysTenantPackage)
       .where(and(eq(sysTenantPackage.id, tenant.packageId), eq(sysTenantPackage.deleted, false)));
-    if (pkg && pkg.status === 0 && pkg.menuIds.length > 0) {
-      allowedMenuIds = pkg.menuIds;
-    }
+    // Fail closed for non-platform tenants: missing, disabled, or empty package grants zero menus
+    allowedMenuIds = pkg && pkg.status === 0 ? pkg.menuIds : [];
   }
 
   const userRoles = await db
@@ -208,9 +208,8 @@ export async function consumeRefreshToken(
   refreshJti: string
 ): Promise<{ userId: number; tenantId: number; accessJti: string } | null> {
   const key = redisKeys.refresh(refreshJti);
-  const raw = await redis.get(key);
+  const raw = await redis.getdel(key);
   if (!raw) return null;
-  await redis.del(key);
   try {
     return JSON.parse(raw) as { userId: number; tenantId: number; accessJti: string };
   } catch {
@@ -258,7 +257,8 @@ export async function checkLoginLock(redis: Redis, tenantId: number, username: s
 export async function recordLoginFailure(redis: Redis, tenantId: number, username: string): Promise<number> {
   const key = redisKeys.loginFail(tenantId, username);
   const count = await redis.incr(key);
-  if (count === 1) {
+  const ttl = await redis.ttl(key);
+  if (ttl < 0) {
     await redis.expire(key, LOGIN_LOCK_SECONDS);
   }
   return count;
@@ -288,7 +288,6 @@ export async function createMathCaptcha(redis: Redis): Promise<{ captchaId: stri
 
 export async function verifyMathCaptcha(redis: Redis, captchaId: string, code: string): Promise<boolean> {
   const key = redisKeys.captcha(captchaId);
-  const expected = await redis.get(key);
-  await redis.del(key);
+  const expected = await redis.getdel(key);
   return expected !== null && expected.trim() === code.trim();
 }
