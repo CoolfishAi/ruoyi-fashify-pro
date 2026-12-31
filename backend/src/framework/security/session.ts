@@ -1,0 +1,294 @@
+import { randomInt, randomUUID } from 'node:crypto';
+import { and, eq, inArray } from 'drizzle-orm';
+import type Redis from 'ioredis';
+import { db } from '@/framework/database';
+import { sysMenu } from '@/modules/system/menu/schema';
+import { sysRole, sysRoleMenu } from '@/modules/system/role/schema';
+import { sysTenant, sysTenantPackage } from '@/modules/system/tenant/schema';
+import { sysUser, sysUserRole } from '@/modules/system/user/schema';
+import { PLATFORM_TENANT_ID, redisKeys, SUPER_ADMIN_ROLE_CODE } from './constants';
+
+export interface RoleScopeEntry {
+  id: number;
+  code: string;
+  dataScope: number;
+  dataScopeDeptIds: number[];
+}
+
+export interface AuthUserContext {
+  userId: number;
+  username: string;
+  nickname: string;
+  avatar: string;
+  tenantId: number;
+  deptId: number;
+  isPlatformAdmin: boolean;
+  roles: string[];
+  roleScopes: RoleScopeEntry[];
+  permissions: string[];
+  allowedMenuIds: number[] | null;
+}
+
+export interface OnlineSessionInfo {
+  jti: string;
+  userId: number;
+  username: string;
+  nickname: string;
+  tenantId: number;
+  deptId: number;
+  ip: string;
+  userAgent: string;
+  loginTime: string;
+}
+
+const PERM_CACHE_TTL_SECONDS = 300;
+const LOGIN_FAIL_LIMIT = 5;
+const LOGIN_LOCK_SECONDS = 900;
+
+export function parseDurationToSeconds(expr: string, fallbackSeconds: number): number {
+  const match = /^(\d+)([smhd])$/.exec(expr.trim());
+  if (!match) return fallbackSeconds;
+  const amount = Number(match[1]);
+  const unit = match[2];
+  const multipliers: Record<string, number> = { s: 1, m: 60, h: 3600, d: 86400 };
+  return amount * (multipliers[unit] ?? 1);
+}
+
+export async function loadUserAuthContext(
+  redis: Redis,
+  tenantId: number,
+  userId: number
+): Promise<AuthUserContext | null> {
+  const cacheKey = redisKeys.permCache(tenantId, userId);
+  const cached = await redis.get(cacheKey);
+  if (cached) {
+    try {
+      return JSON.parse(cached) as AuthUserContext;
+    } catch {
+      await redis.del(cacheKey);
+    }
+  }
+
+  const [tenant] = await db
+    .select()
+    .from(sysTenant)
+    .where(and(eq(sysTenant.id, tenantId), eq(sysTenant.deleted, false)));
+  if (!tenant || tenant.status !== 0 || tenant.expireTime.getTime() <= Date.now()) {
+    return null;
+  }
+
+  const [user] = await db
+    .select()
+    .from(sysUser)
+    .where(and(eq(sysUser.id, userId), eq(sysUser.tenantId, tenantId), eq(sysUser.deleted, false)));
+  if (!user || user.status !== 0) {
+    return null;
+  }
+
+  let allowedMenuIds: number[] | null = null;
+  if (tenantId !== PLATFORM_TENANT_ID) {
+    const [pkg] = await db
+      .select()
+      .from(sysTenantPackage)
+      .where(and(eq(sysTenantPackage.id, tenant.packageId), eq(sysTenantPackage.deleted, false)));
+    if (pkg && pkg.status === 0 && pkg.menuIds.length > 0) {
+      allowedMenuIds = pkg.menuIds;
+    }
+  }
+
+  const userRoles = await db
+    .select({ roleId: sysUserRole.roleId })
+    .from(sysUserRole)
+    .where(and(eq(sysUserRole.userId, user.id), eq(sysUserRole.tenantId, tenantId)));
+
+  const roleIds = userRoles.map((r) => r.roleId);
+  const roles = roleIds.length
+    ? await db
+        .select()
+        .from(sysRole)
+        .where(
+          and(
+            inArray(sysRole.id, roleIds),
+            eq(sysRole.tenantId, tenantId),
+            eq(sysRole.deleted, false),
+            eq(sysRole.status, 0)
+          )
+        )
+    : [];
+
+  const roleCodes = roles.map((r) => r.code);
+  const isPlatformAdmin = tenantId === PLATFORM_TENANT_ID && roleCodes.includes(SUPER_ADMIN_ROLE_CODE);
+  const activeRoleIds = roles.map((r) => r.id);
+
+  let permissions: string[] = [];
+  if (isPlatformAdmin) {
+    permissions = ['*:*:*'];
+  } else if (activeRoleIds.length > 0) {
+    const roleMenus = await db
+      .select({ menuId: sysRoleMenu.menuId })
+      .from(sysRoleMenu)
+      .where(and(inArray(sysRoleMenu.roleId, activeRoleIds), eq(sysRoleMenu.tenantId, tenantId)));
+    let menuIds = [...new Set(roleMenus.map((m) => m.menuId))];
+    if (allowedMenuIds) {
+      const pkgSet = new Set(allowedMenuIds);
+      menuIds = menuIds.filter((id) => pkgSet.has(id));
+    }
+    if (menuIds.length > 0) {
+      const menus = await db
+        .select({ permission: sysMenu.permission })
+        .from(sysMenu)
+        .where(and(inArray(sysMenu.id, menuIds), eq(sysMenu.deleted, false), eq(sysMenu.status, 0)));
+      permissions = [...new Set(menus.map((m) => m.permission).filter(Boolean))];
+    }
+  }
+
+  const ctx: AuthUserContext = {
+    userId: user.id,
+    username: user.username,
+    nickname: user.nickname,
+    avatar: user.avatar,
+    tenantId: user.tenantId,
+    deptId: user.deptId,
+    isPlatformAdmin,
+    roles: roleCodes,
+    roleScopes: roles.map((r) => ({
+      id: r.id,
+      code: r.code,
+      dataScope: r.dataScope,
+      dataScopeDeptIds: r.dataScopeDeptIds ?? [],
+    })),
+    permissions,
+    allowedMenuIds,
+  };
+
+  await redis.set(cacheKey, JSON.stringify(ctx), 'EX', PERM_CACHE_TTL_SECONDS);
+  return ctx;
+}
+
+export async function invalidateUserPermCache(redis: Redis, tenantId: number, userId: number) {
+  await redis.del(redisKeys.permCache(tenantId, userId));
+}
+
+export async function invalidateByPattern(redis: Redis, pattern: string) {
+  let cursor = '0';
+  do {
+    const [nextCursor, keys] = await redis.scan(cursor, 'MATCH', pattern, 'COUNT', 100);
+    cursor = nextCursor;
+    if (keys.length > 0) {
+      await redis.del(...keys);
+    }
+  } while (cursor !== '0');
+}
+
+export async function storeSession(redis: Redis, session: OnlineSessionInfo, ttlSeconds: number) {
+  await redis.set(redisKeys.session(session.jti), JSON.stringify(session), 'EX', ttlSeconds);
+}
+
+export async function revokeAccessSession(redis: Redis, jti: string, ttlSeconds: number) {
+  await redis.del(redisKeys.session(jti));
+  await redis.set(redisKeys.blacklist(jti), '1', 'EX', Math.max(ttlSeconds, 60));
+}
+
+export async function isTokenBlacklisted(redis: Redis, jti: string): Promise<boolean> {
+  const val = await redis.get(redisKeys.blacklist(jti));
+  return val !== null;
+}
+
+export async function storeRefreshToken(
+  redis: Redis,
+  refreshJti: string,
+  meta: { userId: number; tenantId: number; accessJti: string },
+  ttlSeconds: number
+) {
+  await redis.set(redisKeys.refresh(refreshJti), JSON.stringify(meta), 'EX', ttlSeconds);
+}
+
+export async function consumeRefreshToken(
+  redis: Redis,
+  refreshJti: string
+): Promise<{ userId: number; tenantId: number; accessJti: string } | null> {
+  const key = redisKeys.refresh(refreshJti);
+  const raw = await redis.get(key);
+  if (!raw) return null;
+  await redis.del(key);
+  try {
+    return JSON.parse(raw) as { userId: number; tenantId: number; accessJti: string };
+  } catch {
+    return null;
+  }
+}
+
+export async function listOnlineSessions(
+  redis: Redis,
+  tenantId: number,
+  isPlatformAdmin: boolean
+): Promise<OnlineSessionInfo[]> {
+  const sessions: OnlineSessionInfo[] = [];
+  let cursor = '0';
+  do {
+    const [nextCursor, keys] = await redis.scan(cursor, 'MATCH', redisKeys.sessionPattern(), 'COUNT', 100);
+    cursor = nextCursor;
+    if (keys.length === 0) continue;
+    const values = await redis.mget(...keys);
+    for (const raw of values) {
+      if (!raw) continue;
+      try {
+        const parsed = JSON.parse(raw) as OnlineSessionInfo;
+        if (isPlatformAdmin || parsed.tenantId === tenantId) {
+          sessions.push(parsed);
+        }
+      } catch {
+        // ignore malformed entry
+      }
+    }
+  } while (cursor !== '0');
+  return sessions.sort((a, b) => b.loginTime.localeCompare(a.loginTime));
+}
+
+export async function checkLoginLock(redis: Redis, tenantId: number, username: string): Promise<number> {
+  const key = redisKeys.loginFail(tenantId, username);
+  const count = Number((await redis.get(key)) ?? 0);
+  if (count >= LOGIN_FAIL_LIMIT) {
+    const ttl = await redis.ttl(key);
+    return ttl > 0 ? ttl : LOGIN_LOCK_SECONDS;
+  }
+  return 0;
+}
+
+export async function recordLoginFailure(redis: Redis, tenantId: number, username: string): Promise<number> {
+  const key = redisKeys.loginFail(tenantId, username);
+  const count = await redis.incr(key);
+  if (count === 1) {
+    await redis.expire(key, LOGIN_LOCK_SECONDS);
+  }
+  return count;
+}
+
+export async function clearLoginFailure(redis: Redis, tenantId: number, username: string) {
+  await redis.del(redisKeys.loginFail(tenantId, username));
+}
+
+export async function createMathCaptcha(redis: Redis): Promise<{ captchaId: string; svg: string }> {
+  const a = randomInt(1, 20);
+  const b = randomInt(1, 15);
+  const answer = String(a + b);
+  const captchaId = randomUUID();
+  await redis.set(redisKeys.captcha(captchaId), answer, 'EX', 120);
+
+  const svg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="38" viewBox="0 0 120 38">',
+    '<rect width="120" height="38" rx="4" fill="#f1f5f9"/>',
+    `<line x1="8" y1="${randomInt(6, 32)}" x2="112" y2="${randomInt(6, 32)}" stroke="#cbd5e1" stroke-width="1.5"/>`,
+    `<line x1="12" y1="${randomInt(6, 32)}" x2="108" y2="${randomInt(6, 32)}" stroke="#94a3b8" stroke-width="1"/>`,
+    `<text x="16" y="25" font-family="monospace" font-size="18" font-weight="bold" fill="#0f172a">${a} + ${b} = ?</text>`,
+    '</svg>',
+  ].join('');
+  return { captchaId, svg };
+}
+
+export async function verifyMathCaptcha(redis: Redis, captchaId: string, code: string): Promise<boolean> {
+  const key = redisKeys.captcha(captchaId);
+  const expected = await redis.get(key);
+  await redis.del(key);
+  return expected !== null && expected.trim() === code.trim();
+}

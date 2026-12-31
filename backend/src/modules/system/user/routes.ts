@@ -1,0 +1,769 @@
+import bcrypt from 'bcryptjs';
+import { and, count, desc, eq, ilike, inArray } from 'drizzle-orm';
+import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
+import { z } from 'zod';
+import { getCurrentTenantId } from '@/framework/context/request-context';
+import { db } from '@/framework/database';
+import {
+  auditCreateFields,
+  auditUpdateFields,
+  escapeLike,
+  softDeleteValues,
+  tenantWhere,
+} from '@/framework/database/tenant-repository';
+import { exportToExcelBuffer, parseExcelBuffer } from '@/framework/excel';
+import { ok, pageResult } from '@/framework/response';
+import { BizError } from '@/framework/response/error-handler';
+import { booleanOkSchema, idOkSchema, okSchema, pageSchema, toIso } from '@/framework/response/schemas';
+import { authenticate, requirePermission } from '@/framework/security/auth';
+import { buildDataScopeSql, resolveDataScope } from '@/framework/security/data-scope';
+import { invalidateUserPermCache } from '@/framework/security/session';
+import { sysDept } from '@/modules/system/dept/schema';
+import { sysPost, sysUserPost } from '@/modules/system/post/schema';
+import { sysRole } from '@/modules/system/role/schema';
+import { sysTenant } from '@/modules/system/tenant/schema';
+import { sysUser, sysUserRole } from './schema';
+
+const userItemSchema = z.object({
+  id: z.number(),
+  username: z.string(),
+  nickname: z.string(),
+  deptId: z.number(),
+  deptName: z.string(),
+  mobile: z.string(),
+  email: z.string(),
+  avatar: z.string(),
+  status: z.number(),
+  remark: z.string(),
+  createTime: z.string(),
+});
+
+const userDetailSchema = userItemSchema.extend({
+  roleIds: z.array(z.number()),
+  postIds: z.array(z.number()),
+});
+
+async function getDeptSubtreeIds(tenantId: number, deptId: number): Promise<number[]> {
+  const allDepts = await db
+    .select({ id: sysDept.id, parentId: sysDept.parentId })
+    .from(sysDept)
+    .where(and(eq(sysDept.tenantId, tenantId), eq(sysDept.deleted, false)));
+  const children = new Map<number, number[]>();
+  for (const d of allDepts) {
+    const arr = children.get(d.parentId) ?? [];
+    arr.push(d.id);
+    children.set(d.parentId, arr);
+  }
+  const visited = new Set<number>([deptId]);
+  const queue = [deptId];
+  while (queue.length) {
+    const cur = queue.shift()!;
+    for (const c of children.get(cur) ?? []) {
+      if (!visited.has(c)) {
+        visited.add(c);
+        queue.push(c);
+      }
+    }
+  }
+  return [...visited];
+}
+
+async function assertDeptInTenant(tenantId: number, deptId: number) {
+  const [dept] = await db
+    .select({ id: sysDept.id })
+    .from(sysDept)
+    .where(and(eq(sysDept.id, deptId), eq(sysDept.tenantId, tenantId), eq(sysDept.deleted, false)));
+  if (!dept) {
+    throw new BizError(400, '所选部门不存在或不属于当前租户');
+  }
+}
+
+async function assertRolesInTenant(tenantId: number, roleIds: number[]) {
+  if (roleIds.length === 0) return;
+  const rows = await db
+    .select({ id: sysRole.id })
+    .from(sysRole)
+    .where(and(inArray(sysRole.id, roleIds), eq(sysRole.tenantId, tenantId), eq(sysRole.deleted, false)));
+  if (rows.length !== new Set(roleIds).size) {
+    throw new BizError(400, '包含无效或跨租户的角色');
+  }
+}
+
+async function assertPostsInTenant(tenantId: number, postIds: number[]) {
+  if (postIds.length === 0) return;
+  const rows = await db
+    .select({ id: sysPost.id })
+    .from(sysPost)
+    .where(and(inArray(sysPost.id, postIds), eq(sysPost.tenantId, tenantId), eq(sysPost.deleted, false)));
+  if (rows.length !== new Set(postIds).size) {
+    throw new BizError(400, '包含无效或跨租户的岗位');
+  }
+}
+
+export const userRoutes: FastifyPluginAsyncZod = async (app) => {
+  app.get(
+    '/page',
+    {
+      preHandler: [requirePermission('system:user:query')],
+      schema: {
+        tags: ['用户管理'],
+        querystring: z.object({
+          pageNo: z.coerce.number().int().min(1).default(1),
+          pageSize: z.coerce.number().int().min(1).max(100).default(10),
+          username: z.string().optional(),
+          mobile: z.string().optional(),
+          status: z.coerce.number().int().optional(),
+          deptId: z.coerce.number().int().optional(),
+        }),
+        response: {
+          200: pageSchema(userItemSchema),
+        },
+      },
+    },
+    async (request) => {
+      const tenantId = getCurrentTenantId();
+      const { pageNo, pageSize, username, mobile, status, deptId } = request.query;
+
+      const scope = await resolveDataScope(request.authUser!);
+      const scopeSql = buildDataScopeSql(scope, sysUser.deptId, sysUser.id);
+      const deptFilter = deptId ? inArray(sysUser.deptId, await getDeptSubtreeIds(tenantId, deptId)) : undefined;
+
+      const whereClause = tenantWhere(
+        sysUser,
+        scopeSql,
+        deptFilter,
+        username ? ilike(sysUser.username, `%${escapeLike(username)}%`) : undefined,
+        mobile ? ilike(sysUser.mobile, `%${escapeLike(mobile)}%`) : undefined,
+        status !== undefined ? eq(sysUser.status, status) : undefined
+      );
+
+      const [{ total }] = await db.select({ total: count() }).from(sysUser).where(whereClause);
+      const rows = await db
+        .select({
+          id: sysUser.id,
+          username: sysUser.username,
+          nickname: sysUser.nickname,
+          deptId: sysUser.deptId,
+          mobile: sysUser.mobile,
+          email: sysUser.email,
+          avatar: sysUser.avatar,
+          status: sysUser.status,
+          remark: sysUser.remark,
+          createTime: sysUser.createTime,
+        })
+        .from(sysUser)
+        .where(whereClause)
+        .orderBy(desc(sysUser.id))
+        .limit(pageSize)
+        .offset((pageNo - 1) * pageSize);
+
+      const depts = await db
+        .select({ id: sysDept.id, name: sysDept.name })
+        .from(sysDept)
+        .where(and(eq(sysDept.tenantId, tenantId), eq(sysDept.deleted, false)));
+      const deptMap = new Map(depts.map((d) => [d.id, d.name]));
+
+      return pageResult(
+        rows.map((r) => ({
+          ...r,
+          deptName: deptMap.get(r.deptId) ?? '',
+          createTime: toIso(r.createTime),
+        })),
+        total
+      );
+    }
+  );
+
+  app.get(
+    '/get',
+    {
+      preHandler: [requirePermission('system:user:query')],
+      schema: {
+        tags: ['用户管理'],
+        querystring: z.object({ id: z.coerce.number().int().positive() }),
+        response: { 200: okSchema(userDetailSchema) },
+      },
+    },
+    async (request) => {
+      const tenantId = getCurrentTenantId();
+      const [user] = await db
+        .select()
+        .from(sysUser)
+        .where(tenantWhere(sysUser, eq(sysUser.id, request.query.id)));
+      if (!user) throw new BizError(404, '用户不存在', 404);
+
+      const [dept] = await db
+        .select({ name: sysDept.name })
+        .from(sysDept)
+        .where(and(eq(sysDept.id, user.deptId), eq(sysDept.tenantId, tenantId)));
+      const roleRows = await db
+        .select({ roleId: sysUserRole.roleId })
+        .from(sysUserRole)
+        .where(and(eq(sysUserRole.userId, user.id), eq(sysUserRole.tenantId, tenantId)));
+      const postRows = await db
+        .select({ postId: sysUserPost.postId })
+        .from(sysUserPost)
+        .where(and(eq(sysUserPost.userId, user.id), eq(sysUserPost.tenantId, tenantId)));
+
+      return ok({
+        id: user.id,
+        username: user.username,
+        nickname: user.nickname,
+        deptId: user.deptId,
+        deptName: dept?.name ?? '',
+        mobile: user.mobile,
+        email: user.email,
+        avatar: user.avatar,
+        status: user.status,
+        remark: user.remark,
+        createTime: toIso(user.createTime),
+        roleIds: roleRows.map((r) => r.roleId),
+        postIds: postRows.map((p) => p.postId),
+      });
+    }
+  );
+
+  app.get(
+    '/profile',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['个人中心'],
+        response: {
+          200: okSchema(
+            z.object({
+              id: z.number(),
+              username: z.string(),
+              nickname: z.string(),
+              deptId: z.number(),
+              deptName: z.string(),
+              mobile: z.string(),
+              email: z.string(),
+              avatar: z.string(),
+              roles: z.array(z.string()),
+              createTime: z.string(),
+            })
+          ),
+        },
+      },
+    },
+    async (request) => {
+      const authUser = request.authUser!;
+      const [user] = await db
+        .select()
+        .from(sysUser)
+        .where(and(eq(sysUser.id, authUser.userId), eq(sysUser.tenantId, authUser.tenantId), eq(sysUser.deleted, false)));
+      if (!user) throw new BizError(404, '用户不存在', 404);
+      const [dept] = await db
+        .select({ name: sysDept.name })
+        .from(sysDept)
+        .where(and(eq(sysDept.id, user.deptId), eq(sysDept.tenantId, authUser.tenantId)));
+
+      return ok({
+        id: user.id,
+        username: user.username,
+        nickname: user.nickname,
+        deptId: user.deptId,
+        deptName: dept?.name ?? '',
+        mobile: user.mobile,
+        email: user.email,
+        avatar: user.avatar,
+        roles: authUser.roles,
+        createTime: toIso(user.createTime),
+      });
+    }
+  );
+
+  app.put(
+    '/profile',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['个人中心'],
+        body: z.object({
+          nickname: z.string().min(1).max(64),
+          mobile: z.string().max(32).default(''),
+          email: z.string().max(128).default(''),
+          avatar: z.string().max(512).optional(),
+        }),
+        response: { 200: booleanOkSchema },
+      },
+    },
+    async (request) => {
+      const authUser = request.authUser!;
+      await db
+        .update(sysUser)
+        .set({
+          nickname: request.body.nickname,
+          mobile: request.body.mobile,
+          email: request.body.email,
+          ...(request.body.avatar !== undefined ? { avatar: request.body.avatar } : {}),
+          ...auditUpdateFields(),
+        })
+        .where(and(eq(sysUser.id, authUser.userId), eq(sysUser.tenantId, authUser.tenantId), eq(sysUser.deleted, false)));
+      await invalidateUserPermCache(app.redis, authUser.tenantId, authUser.userId);
+      return ok(true);
+    }
+  );
+
+  app.put(
+    '/profile/password',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['个人中心'],
+        body: z.object({
+          oldPassword: z.string().min(1),
+          newPassword: z.string().min(6).max(64),
+        }),
+        response: { 200: booleanOkSchema },
+      },
+    },
+    async (request) => {
+      const authUser = request.authUser!;
+      const [user] = await db
+        .select()
+        .from(sysUser)
+        .where(and(eq(sysUser.id, authUser.userId), eq(sysUser.tenantId, authUser.tenantId), eq(sysUser.deleted, false)));
+      if (!user) throw new BizError(404, '用户不存在', 404);
+      const valid = await bcrypt.compare(request.body.oldPassword, user.password);
+      if (!valid) throw new BizError(400, '原密码不正确');
+      const passwordHash = await bcrypt.hash(request.body.newPassword, 10);
+      await db
+        .update(sysUser)
+        .set({ password: passwordHash, ...auditUpdateFields() })
+        .where(eq(sysUser.id, user.id));
+      return ok(true);
+    }
+  );
+
+  app.post(
+    '/create',
+    {
+      preHandler: [requirePermission('system:user:create')],
+      schema: {
+        tags: ['用户管理'],
+        body: z.object({
+          username: z.string().min(2).max(64),
+          password: z.string().min(6).max(64),
+          nickname: z.string().min(1).max(64),
+          deptId: z.number().int().positive().default(1),
+          mobile: z.string().max(32).default(''),
+          email: z.string().max(128).default(''),
+          status: z.number().int().min(0).max(1).default(0),
+          remark: z.string().max(500).default(''),
+          roleIds: z.array(z.number().int().positive()).default([]),
+          postIds: z.array(z.number().int().positive()).default([]),
+        }),
+        response: { 200: idOkSchema },
+      },
+    },
+    async (request) => {
+      const tenantId = getCurrentTenantId();
+      const { roleIds, postIds, password, ...body } = request.body;
+
+      const [tenant] = await db
+        .select({ accountCount: sysTenant.accountCount })
+        .from(sysTenant)
+        .where(and(eq(sysTenant.id, tenantId), eq(sysTenant.deleted, false)));
+      const [{ total: currentUsers }] = await db
+        .select({ total: count() })
+        .from(sysUser)
+        .where(tenantWhere(sysUser));
+      if (tenant && currentUsers >= tenant.accountCount) {
+        throw new BizError(400, `当前租户账号额度已达上限 (${tenant.accountCount})`);
+      }
+
+      await assertDeptInTenant(tenantId, body.deptId);
+      await assertRolesInTenant(tenantId, roleIds);
+      await assertPostsInTenant(tenantId, postIds);
+
+      const passwordHash = await bcrypt.hash(password, 10);
+      const created = await db.transaction(async (tx) => {
+        const [u] = await tx
+          .insert(sysUser)
+          .values({
+            ...body,
+            password: passwordHash,
+            tenantId,
+            ...auditCreateFields(),
+          })
+          .returning({ id: sysUser.id });
+
+        if (roleIds.length > 0) {
+          await tx
+            .insert(sysUserRole)
+            .values([...new Set(roleIds)].map((roleId) => ({ userId: u.id, roleId, tenantId })));
+        }
+        if (postIds.length > 0) {
+          await tx
+            .insert(sysUserPost)
+            .values([...new Set(postIds)].map((postId) => ({ userId: u.id, postId, tenantId })));
+        }
+        return u;
+      });
+
+      return ok({ id: created.id });
+    }
+  );
+
+  app.put(
+    '/update',
+    {
+      preHandler: [requirePermission('system:user:update')],
+      schema: {
+        tags: ['用户管理'],
+        body: z.object({
+          id: z.number().int().positive(),
+          nickname: z.string().min(1).max(64),
+          deptId: z.number().int().positive(),
+          mobile: z.string().max(32).default(''),
+          email: z.string().max(128).default(''),
+          status: z.number().int().min(0).max(1).default(0),
+          remark: z.string().max(500).default(''),
+          roleIds: z.array(z.number().int().positive()).optional(),
+          postIds: z.array(z.number().int().positive()).optional(),
+        }),
+        response: { 200: booleanOkSchema },
+      },
+    },
+    async (request) => {
+      const tenantId = getCurrentTenantId();
+      const { id, roleIds, postIds, ...body } = request.body;
+
+      const [existing] = await db
+        .select()
+        .from(sysUser)
+        .where(tenantWhere(sysUser, eq(sysUser.id, id)));
+      if (!existing) throw new BizError(404, '用户不存在', 404);
+      if (existing.id === 1 && body.status !== 0) {
+        throw new BizError(400, '不能停用初始平台管理员');
+      }
+
+      await assertDeptInTenant(tenantId, body.deptId);
+      if (roleIds) await assertRolesInTenant(tenantId, roleIds);
+      if (postIds) await assertPostsInTenant(tenantId, postIds);
+
+      await db.transaction(async (tx) => {
+        await tx
+          .update(sysUser)
+          .set({ ...body, ...auditUpdateFields() })
+          .where(tenantWhere(sysUser, eq(sysUser.id, id)));
+
+        if (roleIds !== undefined) {
+          await tx
+            .delete(sysUserRole)
+            .where(and(eq(sysUserRole.userId, id), eq(sysUserRole.tenantId, tenantId)));
+          if (roleIds.length > 0) {
+            await tx
+              .insert(sysUserRole)
+              .values([...new Set(roleIds)].map((roleId) => ({ userId: id, roleId, tenantId })));
+          }
+        }
+        if (postIds !== undefined) {
+          await tx
+            .delete(sysUserPost)
+            .where(and(eq(sysUserPost.userId, id), eq(sysUserPost.tenantId, tenantId)));
+          if (postIds.length > 0) {
+            await tx
+              .insert(sysUserPost)
+              .values([...new Set(postIds)].map((postId) => ({ userId: id, postId, tenantId })));
+          }
+        }
+      });
+
+      await invalidateUserPermCache(app.redis, tenantId, id);
+      return ok(true);
+    }
+  );
+
+  app.put(
+    '/update-status',
+    {
+      preHandler: [requirePermission('system:user:update')],
+      schema: {
+        tags: ['用户管理'],
+        body: z.object({
+          id: z.number().int().positive(),
+          status: z.number().int().min(0).max(1),
+        }),
+        response: { 200: booleanOkSchema },
+      },
+    },
+    async (request) => {
+      const tenantId = getCurrentTenantId();
+      if (request.body.id === 1 && request.body.status !== 0) {
+        throw new BizError(400, '不能停用初始平台管理员');
+      }
+      const updated = await db
+        .update(sysUser)
+        .set({ status: request.body.status, ...auditUpdateFields() })
+        .where(tenantWhere(sysUser, eq(sysUser.id, request.body.id)))
+        .returning({ id: sysUser.id });
+      if (updated.length === 0) throw new BizError(404, '用户不存在', 404);
+      await invalidateUserPermCache(app.redis, tenantId, request.body.id);
+      return ok(true);
+    }
+  );
+
+  app.put(
+    '/update-password',
+    {
+      preHandler: [requirePermission('system:user:update')],
+      schema: {
+        tags: ['用户管理'],
+        body: z.object({
+          id: z.number().int().positive(),
+          password: z.string().min(6).max(64),
+        }),
+        response: { 200: booleanOkSchema },
+      },
+    },
+    async (request) => {
+      const passwordHash = await bcrypt.hash(request.body.password, 10);
+      const updated = await db
+        .update(sysUser)
+        .set({ password: passwordHash, ...auditUpdateFields() })
+        .where(tenantWhere(sysUser, eq(sysUser.id, request.body.id)))
+        .returning({ id: sysUser.id });
+      if (updated.length === 0) throw new BizError(404, '用户不存在', 404);
+      return ok(true);
+    }
+  );
+
+  app.put(
+    '/assign-role',
+    {
+      preHandler: [requirePermission('system:user:update')],
+      schema: {
+        tags: ['用户管理'],
+        body: z.object({
+          userId: z.number().int().positive(),
+          roleIds: z.array(z.number().int().positive()),
+        }),
+        response: { 200: booleanOkSchema },
+      },
+    },
+    async (request) => {
+      const tenantId = getCurrentTenantId();
+      const { userId, roleIds } = request.body;
+      const [user] = await db
+        .select({ id: sysUser.id })
+        .from(sysUser)
+        .where(tenantWhere(sysUser, eq(sysUser.id, userId)));
+      if (!user) throw new BizError(404, '用户不存在', 404);
+
+      await assertRolesInTenant(tenantId, roleIds);
+
+      await db.transaction(async (tx) => {
+        await tx
+          .delete(sysUserRole)
+          .where(and(eq(sysUserRole.userId, userId), eq(sysUserRole.tenantId, tenantId)));
+        if (roleIds.length > 0) {
+          await tx
+            .insert(sysUserRole)
+            .values([...new Set(roleIds)].map((roleId) => ({ userId, roleId, tenantId })));
+        }
+      });
+
+      await invalidateUserPermCache(app.redis, tenantId, userId);
+      return ok(true);
+    }
+  );
+
+  app.delete(
+    '/delete',
+    {
+      preHandler: [requirePermission('system:user:delete')],
+      schema: {
+        tags: ['用户管理'],
+        querystring: z.object({ id: z.coerce.number().int().positive() }),
+        response: { 200: booleanOkSchema },
+      },
+    },
+    async (request) => {
+      const tenantId = getCurrentTenantId();
+      const { id } = request.query;
+      if (id === 1) throw new BizError(400, '不能删除初始平台管理员');
+      if (id === request.authUser?.userId) throw new BizError(400, '不能删除当前登录账号');
+
+      const deleted = await db
+        .update(sysUser)
+        .set(softDeleteValues())
+        .where(tenantWhere(sysUser, eq(sysUser.id, id)))
+        .returning({ id: sysUser.id });
+      if (deleted.length === 0) throw new BizError(404, '用户不存在', 404);
+
+      await invalidateUserPermCache(app.redis, tenantId, id);
+      return ok(true);
+    }
+  );
+
+  app.get(
+    '/export',
+    {
+      preHandler: [requirePermission('system:user:export')],
+      schema: {
+        tags: ['用户管理'],
+        querystring: z.object({
+          username: z.string().optional(),
+          status: z.coerce.number().int().optional(),
+          deptId: z.coerce.number().int().optional(),
+        }),
+      },
+    },
+    async (request, reply) => {
+      const tenantId = getCurrentTenantId();
+      const { username, status, deptId } = request.query;
+      const scope = await resolveDataScope(request.authUser!);
+      const scopeSql = buildDataScopeSql(scope, sysUser.deptId, sysUser.id);
+      const deptFilter = deptId ? inArray(sysUser.deptId, await getDeptSubtreeIds(tenantId, deptId)) : undefined;
+
+      const rows = await db
+        .select({
+          id: sysUser.id,
+          username: sysUser.username,
+          nickname: sysUser.nickname,
+          mobile: sysUser.mobile,
+          email: sysUser.email,
+          status: sysUser.status,
+          createTime: sysUser.createTime,
+        })
+        .from(sysUser)
+        .where(
+          tenantWhere(
+            sysUser,
+            scopeSql,
+            deptFilter,
+            username ? ilike(sysUser.username, `%${escapeLike(username)}%`) : undefined,
+            status !== undefined ? eq(sysUser.status, status) : undefined
+          )
+        )
+        .orderBy(desc(sysUser.id))
+        .limit(5000);
+
+      const buffer = await exportToExcelBuffer(
+        '用户列表',
+        [
+          { header: '用户ID', key: 'id', width: 12 },
+          { header: '用户名', key: 'username', width: 20 },
+          { header: '昵称', key: 'nickname', width: 20 },
+          { header: '手机号', key: 'mobile', width: 18 },
+          { header: '邮箱', key: 'email', width: 26 },
+          { header: '状态', key: 'statusText', width: 12 },
+          { header: '创建时间', key: 'createTime', width: 26 },
+        ],
+        rows.map((r) => ({
+          id: r.id,
+          username: r.username,
+          nickname: r.nickname,
+          mobile: r.mobile,
+          email: r.email,
+          statusText: r.status === 0 ? '正常' : '停用',
+          createTime: toIso(r.createTime),
+        }))
+      );
+
+      reply
+        .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        .header('Content-Disposition', 'attachment; filename="users.xlsx"');
+      return reply.send(buffer);
+    }
+  );
+
+  app.get(
+    '/import-template',
+    {
+      preHandler: [requirePermission('system:user:import')],
+      schema: { tags: ['用户管理'] },
+    },
+    async (_request, reply) => {
+      const buffer = await exportToExcelBuffer(
+        '用户导入模板',
+        [
+          { header: '用户名(必填)', key: 'username', width: 20 },
+          { header: '昵称(必填)', key: 'nickname', width: 20 },
+          { header: '初始密码(必填,6位以上)', key: 'password', width: 24 },
+          { header: '手机号', key: 'mobile', width: 18 },
+          { header: '邮箱', key: 'email', width: 24 },
+        ],
+        [{ username: 'demo_user', nickname: '演示成员', password: 'ChangeMe123', mobile: '13800138999', email: 'demo@example.com' }]
+      );
+      reply
+        .header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        .header('Content-Disposition', 'attachment; filename="user-import-template.xlsx"');
+      return reply.send(buffer);
+    }
+  );
+
+  app.post(
+    '/import',
+    {
+      preHandler: [requirePermission('system:user:import')],
+      schema: {
+        tags: ['用户管理'],
+        response: {
+          200: okSchema(
+            z.object({
+              created: z.number(),
+              skipped: z.number(),
+              errors: z.array(z.string()),
+            })
+          ),
+        },
+      },
+    },
+    async (request) => {
+      const file = await request.file();
+      if (!file) throw new BizError(400, '请上传 Excel 文件');
+      const buffer = await file.toBuffer();
+      const rows = await parseExcelBuffer(buffer, ['username', 'nickname', 'password', 'mobile', 'email']);
+      const tenantId = getCurrentTenantId();
+
+      let created = 0;
+      let skipped = 0;
+      const errors: string[] = [];
+
+      const [defaultDept] = await db
+        .select({ id: sysDept.id })
+        .from(sysDept)
+        .where(tenantWhere(sysDept))
+        .limit(1);
+      const deptId = defaultDept?.id ?? 1;
+
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const line = i + 2;
+        if (!row.username || !row.nickname || !row.password || row.password.length < 6) {
+          skipped++;
+          errors.push(`第 ${line} 行: 用户名、昵称或密码(至少6位)无效`);
+          continue;
+        }
+        const [exists] = await db
+          .select({ id: sysUser.id })
+          .from(sysUser)
+          .where(and(eq(sysUser.tenantId, tenantId), eq(sysUser.username, row.username)));
+        if (exists) {
+          skipped++;
+          errors.push(`第 ${line} 行: 用户名 ${row.username} 已存在`);
+          continue;
+        }
+        const passwordHash = await bcrypt.hash(row.password, 10);
+        await db.insert(sysUser).values({
+          username: row.username,
+          nickname: row.nickname,
+          password: passwordHash,
+          mobile: row.mobile ?? '',
+          email: row.email ?? '',
+          deptId,
+          status: 0,
+          tenantId,
+          ...auditCreateFields(),
+        });
+        created++;
+      }
+
+      return ok({ created, skipped, errors });
+    }
+  );
+};

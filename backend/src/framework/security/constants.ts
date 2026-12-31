@@ -1,0 +1,28 @@
+export const PLATFORM_TENANT_ID = 1;
+export const SUPER_ADMIN_ROLE_CODE = 'super_admin';
+
+export const DATA_SCOPE = {
+  ALL: 1,
+  CUSTOM: 2,
+  DEPT: 3,
+  DEPT_AND_CHILD: 4,
+  SELF: 5,
+} as const;
+
+export type DataScopeValue = (typeof DATA_SCOPE)[keyof typeof DATA_SCOPE];
+
+export const redisKeys = {
+  session: (jti: string) => `ruoyi:session:${jti}`,
+  sessionPattern: () => 'ruoyi:session:*',
+  blacklist: (jti: string) => `ruoyi:blacklist:${jti}`,
+  refresh: (jti: string) => `ruoyi:refresh:${jti}`,
+  permCache: (tenantId: number, userId: number) => `ruoyi:perm:${tenantId}:${userId}`,
+  permTenantPattern: (tenantId: number) => `ruoyi:perm:${tenantId}:*`,
+  permAllPattern: () => 'ruoyi:perm:*',
+  dictCache: (dictType: string) => `ruoyi:dict:${dictType}`,
+  loginFail: (tenantId: number, username: string) => `ruoyi:login_fail:${tenantId}:${username}`,
+  captcha: (id: string) => `ruoyi:captcha:${id}`,
+  sseTicket: (ticket: string) => `ruoyi:sse_ticket:${ticket}`,
+  jobLock: (jobId: number) => `ruoyi:job_lock:${jobId}`,
+  notifyChannel: () => 'ruoyi:channel:notify',
+} as const;

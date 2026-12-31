@@ -1,0 +1,48 @@
+﻿services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ruoyi-postgres-dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres123
+      POSTGRES_DB: ruoyi
+      TZ: Asia/Shanghai
+    ports:
+      - '5433:5432'
+    volumes:
+      - pg_dev_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d ruoyi']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - ruoyi-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: ruoyi-redis-dev
+    restart: unless-stopped
+    command: ['redis-server', '--appendonly', 'yes']
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_dev_data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - ruoyi-net
+
+volumes:
+  pg_dev_data:
+  redis_dev_data:
+
+networks:
+  ruoyi-net:
+    name: ruoyi-net
+    driver: bridge
+
