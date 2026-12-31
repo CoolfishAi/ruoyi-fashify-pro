@@ -24,14 +24,14 @@ The repository holds two standalone pnpm packages (`backend/` and `frontend/`). 
 | infra | `infra.file` | `/admin-api/infra/file` | `backend/src/modules/infra/file/schema.ts` |
 | infra | `infra.job` | `/admin-api/infra/job` | `backend/src/modules/infra/job/schema.ts` |
 | infra | `infra.monitor` | `/admin-api/infra/monitor` | None |
-| infra | `infra.codegen` | `/admin-api/infra/codegen` | None (reads `information_schema`) |
+| infra | `infra.codegen` | `/admin-api/infra/codegen` | `backend/src/modules/infra/codegen/schema.ts` |
 
 ## 2. Backend request lifecycle
 
 Defined in `backend/src/app.ts`, `backend/src/framework/security/auth.ts`, `backend/src/framework/audit/operate-log-hook.ts`, and `backend/src/framework/response/error-handler.ts`.
 
 1. Fastify initializes `trustProxy` via `resolveTrustProxy(process.env.TRUST_PROXY)` (default `1`, trusting 1 reverse-proxy hop; `'false'`/`'0'` disables it) and registers plugins in order: `helmet`, `cors` (default origins include `5173` and Playwright `5179`), `multipart` (20 MB, 5 files), Redis-backed `rateLimit`, `@fastify/jwt` default access secret, `@fastify/jwt` `refresh` namespace, `fastify-metrics` (`/metrics`, optional `METRICS_TOKEN` Bearer guard), and Swagger (`/docs`, enabled when `ENABLE_DOCS=true` or non-production).
-2. `onRequest` initializes `requestContext` (`AsyncLocalStorage`) with `requestId` and `tenantId` parsed from header `tenant-id` (fallback `1`), and records `requestStartTime` for audit timing.
+2. `onRequest` initializes `requestContext` (`AsyncLocalStorage`) with `requestId`, `locale` parsed from `Accept-Language` (`'zh-CN' | 'en-US'`), and `tenantId` parsed from header `tenant-id` (or resolved via cached `Host` lookup against `sys_tenant.domain`, fallback `1`), and records `requestStartTime` for audit timing.
 3. Route `preHandler` runs `authenticate`, `requirePermission(code)`, or `requirePlatformAdmin()`:
    - Verifies JWT access token and checks `tokenType === 'access'` and non-empty `jti`.
    - Rejects blacklisted `jti` via Redis `ruoyi:blacklist:<jti>`.
@@ -56,8 +56,8 @@ All module schema files are re-exported in `backend/src/framework/database/schem
 | `sys_notice` | `modules/system/notice/schema.ts` | Soft | None |
 | `sys_notify_message` | `modules/system/notify/schema.ts` | Soft | None |
 | `infra_file` | `modules/infra/file/schema.ts` | Soft | None |
-| `infra_operate_log` | `modules/infra/log/schema.ts` | Retention cleanup (`job/scheduler.ts`) | None |
-| `infra_login_log` | `modules/infra/log/schema.ts` | Append-only | None |
+| `infra_operate_log` | `modules/infra/log/schema.ts` | Batched retention cleanup (`job/scheduler.ts`) | None |
+| `infra_login_log` | `modules/infra/log/schema.ts` | Batched retention cleanup (`job/scheduler.ts`) | None |
 
 ### Tenant-scoped join tables (explicit `tenantId`, no `deleted` column)
 
@@ -80,11 +80,13 @@ Query and delete using explicit `eq(table.tenantId, tenantId)` inside replacemen
 | `sys_dict_data` | `modules/system/dict/schema.ts` | `requirePlatformAdmin()` + `system:dict:*` | None |
 | `infra_config` | `modules/infra/config/schema.ts` | `requirePlatformAdmin()` | `unique(key)` |
 | `infra_job` | `modules/infra/job/schema.ts` | `requirePlatformAdmin()` (reads and writes) | `uq_infra_job_name (name)` |
-| `infra_job_log` | `modules/infra/job/schema.ts` | Written by `jobScheduler`, reads guarded by `requirePlatformAdmin()` | None |
+| `infra_job_log` | `modules/infra/job/schema.ts` | Written by `jobScheduler`, batched retention cleanup, reads guarded by `requirePlatformAdmin()` | None |
+| `infra_codegen_table` | `modules/infra/codegen/schema.ts` | `requirePlatformAdmin()` (soft delete) | `uq_infra_codegen_table_name (table_name) WHERE deleted = false` |
+| `infra_codegen_column` | `modules/infra/codegen/schema.ts` | `requirePlatformAdmin()` (soft delete) | None |
 
 Non-table platform-only endpoints also guard with `requirePlatformAdmin()`: `/admin-api/infra/codegen/*`, `/admin-api/infra/monitor/{server,redis}`, and `POST /admin-api/system/dict/refresh-cache`.
 
-All unique indexes above are full indexes without `WHERE deleted = false`. Soft-deleted rows still reserve unique values.
+All unique indexes above except `uq_infra_codegen_table_name` (partial index `WHERE deleted = false` so soft-deleted codegen configs can be re-imported) are full indexes without `WHERE deleted = false`. Soft-deleted rows still reserve unique values on those full indexes.
 
 ## 4. Five-level data scope flow
 
@@ -111,17 +113,22 @@ All keys live in `redisKeys` inside `backend/src/framework/security/constants.ts
 
 | Key or pattern | Purpose | TTL | Invalidation or consumption |
 | --- | --- | --- | --- |
-| `ruoyi:session:<jti>` | Active online session payload (stores paired `refreshJti`) | Access JWT TTL | Logout or force-logout (`revokeAccessSession` + paired `refreshJti` deletion) |
+| `ruoyi:session:<jti>` | Active online session payload (stores paired `refreshJti`) | Access JWT TTL | Logout or force-logout (O(1) `GET`, `revokeAccessSession` + paired `refreshJti` deletion) |
+| `ruoyi:user_sessions:<tenantId>:<userId>` | Secondary Set index of active access `jti`s per user | Access JWT TTL | `SREM` on logout/force-logout/refresh, `DEL` on `revokeAllUserSessions` |
+| `ruoyi:user_refresh:<tenantId>:<userId>` | Secondary Set index of active refresh `jti`s per user | Refresh JWT TTL | `SREM` on `consumeRefreshToken`, `DEL` on `revokeAllUserSessions` |
+| `ruoyi:tenant_users:<tenantId>` | Secondary Set index of user IDs with active tokens in tenant | None (pruned on revocation) | `SREM` on user revocation, `DEL` on `revokeAllTenantSessions` |
 | `ruoyi:blacklist:<jti>` | Revoked access token guard (also checked during refresh) | Remaining access TTL (min 60s) | Logout or force-logout |
-| `ruoyi:refresh:<jti>` | Single-use refresh token metadata (bulk scan via `ruoyi:refresh:*`) | Refresh JWT TTL | Atomic `GETDEL` in `consumeRefreshToken`, force-logout, or password/disable revocation |
+| `ruoyi:refresh:<jti>` | Single-use refresh token metadata (indexed by `ruoyi:user_refresh:<tid>:<uid>`) | Refresh JWT TTL | Atomic `GETDEL` in `consumeRefreshToken`, force-logout, or password/disable revocation |
 | `ruoyi:perm:<tenantId>:<userId>` | Serialized `AuthUserContext` | 300s | User profile/status/role/delete: `invalidateUserPermCache` |
 | `ruoyi:perm:<tenantId>:*` | Tenant-wide permission caches | 300s | Role update/menu/data-scope/delete or tenant update/delete: `invalidateByPattern` |
 | `ruoyi:perm:*` | All permission caches | 300s | Menu create/update/delete or tenant package update: `invalidateByPattern` |
+| `ruoyi:dept:<tenantId>` | Cached active department list for data-scope & user listing | 300s | Dept create/update/delete or tenant delete: `invalidateTenantDeptCache` |
+| `ruoyi:tenant_domain:<host>` | Cached hostname-to-tenantId mapping (caches `'0'` 60s on miss) | 300s / 60s | Tenant create/update/delete: `invalidateByPattern(tenantDomainPattern())` |
 | `ruoyi:dict:<dictType>` | Cached dict data list | 600s | Dict type or dict data mutation: `redis.del(dictCache(type))` or `invalidateByPattern(redisKeys.dictPattern())` |
 | `ruoyi:login_fail:<tenantId>:<username>` | Consecutive password failure counter | 900s (locks at 5) | Successful login (`clearLoginFailure`) |
 | `ruoyi:captcha:<id>` | Math SVG captcha answer | 120s | Atomic `GETDEL` on verification |
 | `ruoyi:sse_ticket:<ticket>` | One-time SSE handshake identity | 30s | Atomic `GETDEL` on `GET /sse` handshake |
-| `ruoyi:job_lock:<jobId>` | Distributed cron execution lock (`NX`) | 55s | Expires automatically or released after run |
+| `ruoyi:job_lock:<jobId>` | Distributed cron execution lock (`NX`, renewed by watchdog every TTL/3) | 60s (renewed) | Compare-and-delete Lua release after run or execution timeout |
 | `ruoyi:job_tick:<jobId>:<sec>` | Per-second cron tick idempotency key (`NX`) | 10s | Prevents multi-replica duplicate runs on fast jobs |
 | `ruoyi:channel:job_sync` | Redis Pub/Sub channel synchronizing cron schedule updates across instances | N/A | Published on job create/update/status/delete (`jobScheduler.syncJob`) |
 | `ruoyi:channel:notify` | Redis Pub/Sub broadcast channel for multi-instance SSE | N/A | Published on `sseManager.publish` |
