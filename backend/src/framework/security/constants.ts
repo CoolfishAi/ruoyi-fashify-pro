@@ -20,9 +20,11 @@ export const redisKeys = {
   permTenantPattern: (tenantId: number) => `ruoyi:perm:${tenantId}:*`,
   permAllPattern: () => 'ruoyi:perm:*',
   dictCache: (dictType: string) => `ruoyi:dict:${dictType}`,
+  dictPattern: () => 'ruoyi:dict:*',
   loginFail: (tenantId: number, username: string) => `ruoyi:login_fail:${tenantId}:${username}`,
   captcha: (id: string) => `ruoyi:captcha:${id}`,
   sseTicket: (ticket: string) => `ruoyi:sse_ticket:${ticket}`,
   jobLock: (jobId: number) => `ruoyi:job_lock:${jobId}`,
+  jobSyncChannel: () => 'ruoyi:channel:job_sync',
   notifyChannel: () => 'ruoyi:channel:notify',
 } as const;

@@ -189,6 +189,30 @@ export async function revokeAccessSession(redis: Redis, jti: string, ttlSeconds:
   await redis.set(redisKeys.blacklist(jti), '1', 'EX', Math.max(ttlSeconds, 60));
 }
 
+export async function revokeAllUserSessions(
+  redis: Redis,
+  tenantId: number,
+  userId: number,
+  options?: { excludeJti?: string }
+): Promise<number> {
+  const accessTtl = parseDurationToSeconds(process.env.JWT_ACCESS_EXPIRES_IN ?? '2h', 7200);
+  const sessions = await listOnlineSessions(redis, tenantId, false);
+  let revoked = 0;
+
+  for (const session of sessions) {
+    if (session.userId !== userId) continue;
+    if (options?.excludeJti && session.jti === options.excludeJti) continue;
+    await revokeAccessSession(redis, session.jti, accessTtl);
+    if (session.refreshJti) {
+      await consumeRefreshToken(redis, session.refreshJti);
+    }
+    revoked++;
+  }
+
+  await invalidateUserPermCache(redis, tenantId, userId);
+  return revoked;
+}
+
 export async function isTokenBlacklisted(redis: Redis, jti: string): Promise<boolean> {
   const val = await redis.get(redisKeys.blacklist(jti));
   return val !== null;

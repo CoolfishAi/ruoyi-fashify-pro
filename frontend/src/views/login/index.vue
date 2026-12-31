@@ -63,10 +63,15 @@
 import { onMounted, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import {
+  getAdminApiSystemAuthCaptcha,
+  getAdminApiSystemTenantSimpleList,
+  postAdminApiSystemAuthLogin,
+  unwrapApi,
+} from '@/api';
 import { registerDynamicRoutes } from '@/router';
 import { useAuthStore } from '@/store/modules/auth';
 import { usePermissionStore } from '@/store/modules/permission';
-import http from '@/utils/request';
 
 interface TenantOption {
   id: number;
@@ -118,7 +123,7 @@ function fillDevAccount() {
 
 async function loadTenants() {
   try {
-    const list = await http.get<TenantOption[]>('/system/tenant/simple-list');
+    const list = await unwrapApi(getAdminApiSystemTenantSimpleList());
     if (list.length > 0) tenants.value = list;
   } catch {
     // fallback default tenant 1
@@ -127,7 +132,7 @@ async function loadTenants() {
 
 async function loadCaptcha() {
   try {
-    const data = await http.get<{ enabled: boolean; captchaId: string; svg: string }>('/system/auth/captcha');
+    const data = await unwrapApi(getAdminApiSystemAuthCaptcha());
     captcha.enabled = data.enabled;
     captcha.captchaId = data.captchaId;
     captcha.svg = data.svg;
@@ -143,19 +148,15 @@ async function handleLogin() {
 
   loading.value = true;
   try {
-    const res = await http.post<{
-      userId: number;
-      accessToken: string;
-      refreshToken: string;
-      expiresTime: number;
-    }>(
-      '/system/auth/login',
-      {
-        username: form.username.trim(),
-        password: form.password,
-        ...(captcha.enabled ? { captchaId: captcha.captchaId, captchaCode: form.captchaCode.trim() } : {}),
-      },
-      { headers: { 'tenant-id': form.tenantId } }
+    const res = await unwrapApi(
+      postAdminApiSystemAuthLogin(
+        {
+          username: form.username.trim(),
+          password: form.password,
+          ...(captcha.enabled ? { captchaId: captcha.captchaId, captchaCode: form.captchaCode.trim() } : {}),
+        },
+        { headers: { 'tenant-id': form.tenantId } }
+      )
     );
 
     authStore.setTenantId(form.tenantId);

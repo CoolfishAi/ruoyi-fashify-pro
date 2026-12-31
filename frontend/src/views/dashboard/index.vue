@@ -96,8 +96,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
+import { getAdminApiInfraMonitorOverview, unwrapApi } from '@/api';
 import { usePermissionStore } from '@/store/modules/permission';
-import http from '@/utils/request';
 
 defineOptions({ name: 'Dashboard' });
 
@@ -172,7 +172,7 @@ function barHeight(val: number) {
 async function fetchOverview() {
   loading.value = true;
   try {
-    const res = await http.get<OverviewResponse>('/infra/monitor/overview');
+    const res = await unwrapApi(getAdminApiInfraMonitorOverview());
     Object.assign(counts, res.counts);
     recentLogs.value = res.recentLogs;
     trend.value = res.trend;

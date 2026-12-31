@@ -60,7 +60,8 @@ export default [
     },
   },
   {
-    files: ['frontend/src/views/**/*.vue'],
+    files: ['frontend/src/**/*.{ts,vue}'],
+    ignores: ['frontend/src/utils/request.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -68,9 +69,24 @@ export default [
           paths: [
             {
               name: 'axios',
-              message: "Use http from '@/utils/request' instead of raw axios in views.",
+              message: "Use http from '@/utils/request' instead of raw axios.",
             },
           ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Literal[value=/\\/admin-api\\/\\.\\./]',
+          message: 'Do not traverse out of /admin-api; call /health or /admin-api/... directly.',
+        },
+        {
+          selector: 'Literal[value=/\\/sse\\?token=/]',
+          message: 'Use POST /system/notify/sse-ticket and connect with ?ticket=, never ?token=.',
+        },
+        {
+          selector: 'TemplateElement[value.raw=/\\/sse\\?token=/]',
+          message: 'Use POST /system/notify/sse-ticket and connect with ?ticket=, never ?token=.',
         },
       ],
     },

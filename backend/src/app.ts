@@ -91,8 +91,10 @@ export async function buildApp() {
   await app.register(multipart, {
     limits: { fileSize: 20 * 1024 * 1024, files: 5 },
   });
+  const isProd = process.env.NODE_ENV === 'production';
+  const rateLimitMax = Number(process.env.RATE_LIMIT_MAX) || (isProd ? 200 : 2000);
   await app.register(rateLimit, {
-    max: isTest ? 2000 : 200,
+    max: rateLimitMax,
     timeWindow: '1 minute',
     redis,
   });
@@ -149,7 +151,7 @@ export async function buildApp() {
   await jobScheduler.start(redis);
 
   app.addHook('onClose', async () => {
-    jobScheduler.stopAll();
+    await jobScheduler.stopAll();
     await sseManager.closeAll();
     await redis.quit().catch(() => {});
     if (!isTest) {

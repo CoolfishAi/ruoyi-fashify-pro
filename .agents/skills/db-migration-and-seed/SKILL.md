@@ -10,14 +10,15 @@ Use versioned migrations in `backend/drizzle/` for every schema change. Never sh
 ## 1. Edit Drizzle schemas
 
 1. Update or create `backend/src/modules/<domain>/<module>/schema.ts`.
-   - Use `tenantColumns` from `backend/src/framework/database/base-columns.ts` for tenant-owned tables.
+   - Use `tenantColumns` from `backend/src/framework/database/base-columns.ts` for soft-deletable tenant tables.
+   - Use explicit `tenantId` (no `deleted`) only for physical-delete join tables.
    - Use `baseColumns` for platform-global tables.
 2. Ensure the schema file is re-exported in `backend/src/framework/database/schema.ts`.
 3. Note unique index behavior: full unique indexes remain occupied by soft-deleted rows (`deleted = true`). Add a partial index with `WHERE deleted = false` only if business rules allow recreating soft-deleted keys, and document the change in `docs/architecture.md`.
 
 ## 2. Generate and review SQL
 
-1. Verify local PostgreSQL (`127.0.0.1:5433`) is running via `docker compose up -d --wait`.
+1. Confirm PostgreSQL (`127.0.0.1:5433`) is running (`docker ps`, or start with `docker compose up -d --wait postgres`).
 2. Generate the migration:
    ```bash
    pnpm --dir backend db:generate
@@ -34,8 +35,9 @@ Use versioned migrations in `backend/drizzle/` for every schema change. Never sh
    pnpm db:migrate
    ```
 2. If initial records or menus are needed, edit `backend/src/framework/database/seed.ts`:
-   - Every insert must use `.onConflictDoNothing()`.
+   - Every insert must be idempotent (`.onConflictDoNothing()` or `.onConflictDoUpdate(...)`).
    - Every table inserted with an explicit `id` must be listed in `seededTables` at the bottom of `seed.ts` so PostgreSQL `setval` aligns the serial sequence.
+   - Every `type: 2` menu `component` in `SEED_MENUS` must match an existing `frontend/src/views/<component>.vue`.
 3. Prove seed idempotency by running twice:
    ```bash
    pnpm db:seed
@@ -44,6 +46,6 @@ Use versioned migrations in `backend/drizzle/` for every schema change. Never sh
 
 ## 4. Verify invariants
 
-1. Run `pnpm check:repo` to verify schema exports and `seededTables` coverage.
+1. Run `pnpm check:repo` to verify schema exports, Drizzle journal sync, `seededTables`, and menu view paths.
 2. Run `pnpm --dir backend typecheck` and `pnpm test:backend`.
-3. If the table list or unique constraints changed, update the 20-table matrix in `docs/architecture.md`.
+3. If tables or unique constraints changed, update the table matrix in `docs/architecture.md`.

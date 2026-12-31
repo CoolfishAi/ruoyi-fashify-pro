@@ -108,9 +108,21 @@ function checkModuleLoader() {
       fail('routes', `${loaderPath} imports missing route file ${file}`);
     }
   }
+
+  // Verify every registered module name is documented in docs/architecture.md
+  const archPath = 'docs/architecture.md';
+  if (existsRel(archPath)) {
+    const archDoc = readText(archPath);
+    for (const match of modulesBlock.matchAll(/name\s*:\s*['"]([a-z0-9._-]+)['"]/g)) {
+      const modName = match[1];
+      if (!archDoc.includes(`\`${modName}\``)) {
+        fail('docs', `${archPath} module registry table is missing APP_MODULES entry \`${modName}\``);
+      }
+    }
+  }
 }
 
-function checkSeedSequences() {
+function checkSeedSequencesAndMenus() {
   const seedPath = 'backend/src/framework/database/seed.ts';
   if (!existsRel(seedPath)) {
     fail('seed', `Missing seed file ${seedPath}`);
@@ -122,7 +134,7 @@ function checkSeedSequences() {
   const validTables = new Set();
 
   for (const file of schemaFiles) {
-    const text = readText(file);
+    const text = stripJsComments(readText(file));
     for (const match of text.matchAll(/export\s+const\s+([A-Za-z0-9_]+)\s*=\s*pgTable\s*\(\s*['"]([a-z0-9_]+)['"]/g)) {
       varToTable.set(match[1], match[2]);
       validTables.add(match[2]);
@@ -144,12 +156,32 @@ function checkSeedSequences() {
     }
   }
 
-  // Find every .insert(varName).values(...) statement up to .onConflictDoNothing() or semicolon
-  const insertRegex = /\.insert\(\s*([A-Za-z0-9_]+)\s*\)\s*\.values\(([\s\S]*?)\)\s*(?:\.onConflictDoNothing\(\)|;)/g;
+  // Collect const arrays whose elements declare explicit id: properties (e.g. SEED_MENUS)
+  const arraysWithExplicitId = new Set();
+  for (const match of seed.matchAll(/const\s+([A-Za-z0-9_]+)\s*=\s*\[([\s\S]*?)\];/g)) {
+    if (/(?:^|[{,\s])id\s*:/.test(match[2])) {
+      arraysWithExplicitId.add(match[1]);
+    }
+  }
+
+  // Map loop variables like `for (const menu of SEED_MENUS)` to source array
+  const loopVarWithExplicitId = new Set();
+  for (const match of seed.matchAll(/for\s*\(\s*const\s+([A-Za-z0-9_]+)\s+of\s+([A-Za-z0-9_]+)\s*\)/g)) {
+    if (arraysWithExplicitId.has(match[2])) {
+      loopVarWithExplicitId.add(match[1]);
+    }
+  }
+
+  // Match .insert(varName).values(...) terminated by .onConflictDoNothing(), .onConflictDoUpdate(...), or ;
+  const insertRegex =
+    /\.insert\(\s*([A-Za-z0-9_]+)\s*\)\s*\.values\(([\s\S]*?)\)\s*(?:\.onConflictDoNothing\(\)|\.onConflictDoUpdate\(|;)/g;
   for (const match of seed.matchAll(insertRegex)) {
     const varName = match[1];
-    const valuesBlock = match[2];
-    const hasExplicitId = /(?:^|[{,\s])id\s*:/.test(valuesBlock);
+    const valuesBlock = match[2].trim();
+    const hasExplicitId =
+      /(?:^|[{,\s])id\s*:/.test(valuesBlock) ||
+      arraysWithExplicitId.has(valuesBlock) ||
+      loopVarWithExplicitId.has(valuesBlock);
     if (!hasExplicitId) continue;
 
     const sqlTable = varToTable.get(varName);
@@ -162,6 +194,49 @@ function checkSeedSequences() {
         'seed',
         `${seedPath} inserts explicit id into "${sqlTable}" (${varName}) without listing it in seededTables`
       );
+    }
+  }
+
+  // Verify every seeded leaf menu (type: 2) component maps to an existing frontend Vue view
+  const seedMenusMatch = seed.match(/const\s+SEED_MENUS\s*=\s*\[([\s\S]*?)\];/);
+  if (seedMenusMatch) {
+    for (const objMatch of seedMenusMatch[1].matchAll(/\{([^{}]+)\}/g)) {
+      const obj = objMatch[1];
+      const typeMatch = obj.match(/\btype\s*:\s*(\d+)/);
+      const compMatch = obj.match(/\bcomponent\s*:\s*['"]([^'"]+)['"]/);
+      if (typeMatch?.[1] === '2' && compMatch?.[1]) {
+        const cleanComp = compMatch[1].replace(/^\/+/, '').replace(/\.vue$/, '');
+        const viewRel = `frontend/src/views/${cleanComp}.vue`;
+        if (!existsRel(viewRel)) {
+          fail('seed', `SEED_MENUS component "${compMatch[1]}" is missing frontend view ${viewRel}`);
+        }
+      }
+    }
+  }
+}
+
+function checkRedisKeysAndHardDeletes() {
+  const constantsPath = 'backend/src/framework/security/constants.ts';
+  const backendSrcFiles = walkFiles('backend/src', (p) => p.endsWith('.ts'));
+
+  for (const file of backendSrcFiles) {
+    if (file === constantsPath) continue;
+    const content = stripJsComments(readText(file));
+    if (/['"`]ruoyi:[a-z0-9_:*$-]*['"`]/i.test(content)) {
+      fail('redis', `${file} hardcodes a "ruoyi:*" Redis key; define and import it via redisKeys in ${constantsPath}`);
+    }
+  }
+
+  // Only join tables and operate-log retention cleanup may execute physical db.delete(...)
+  const allowedHardDeleteTables = new Set(['sysUserRole', 'sysUserPost', 'sysRoleMenu', 'infraOperateLog']);
+  const moduleFiles = walkFiles('backend/src/modules', (p) => p.endsWith('.ts'));
+  for (const file of moduleFiles) {
+    const content = stripJsComments(readText(file));
+    for (const match of content.matchAll(/\b(?:db|tx)\.delete\(\s*([A-Za-z0-9_]+)\s*\)/g)) {
+      const tableVar = match[1];
+      if (!allowedHardDeleteTables.has(tableVar)) {
+        fail('soft-delete', `${file} calls physical delete(${tableVar}); use softDeleteValues() for entity tables`);
+      }
     }
   }
 }
@@ -204,10 +279,24 @@ function loadPackageScripts(pkgRelPath) {
 }
 
 function resolveDocPath(docRelPath, token) {
-  if (token.startsWith('backend/') || token.startsWith('frontend/') || token.startsWith('docs/') || token.startsWith('scripts/') || token.startsWith('.agents/') || token.startsWith('.github/')) {
+  if (
+    token.startsWith('backend/') ||
+    token.startsWith('frontend/') ||
+    token.startsWith('docs/') ||
+    token.startsWith('scripts/') ||
+    token.startsWith('.agents/') ||
+    token.startsWith('.github/')
+  ) {
     return token;
   }
-  if (token.startsWith('src/') || token.startsWith('tests/') || token === 'orval.config.ts' || token === 'playwright.config.ts' || token === 'vite.config.ts' || token === 'vitest.config.ts') {
+  if (
+    token.startsWith('src/') ||
+    token.startsWith('tests/') ||
+    token === 'orval.config.ts' ||
+    token === 'playwright.config.ts' ||
+    token === 'vite.config.ts' ||
+    token === 'vitest.config.ts'
+  ) {
     if (docRelPath.startsWith('backend/')) return `backend/${token}`;
     if (docRelPath.startsWith('frontend/')) return `frontend/${token}`;
   }
@@ -290,7 +379,6 @@ function checkDocsAndSkills() {
   for (const docFile of docFiles) {
     const lines = readText(docFile).split(/\r?\n/);
 
-    // Validate @path directives in CLAUDE.md
     if (docFile === 'CLAUDE.md') {
       lines.forEach((line, idx) => {
         for (const match of line.matchAll(/@([A-Za-z0-9_./-]+\.md)\b/g)) {
@@ -307,7 +395,6 @@ function checkDocsAndSkills() {
         const raw = match[1].trim();
         if (!raw) continue;
 
-        // Check pnpm command invocations
         const pnpmDirMatch = raw.match(/^pnpm\s+--dir\s+(backend|frontend)\s+([a-zA-Z0-9:_-]+)/);
         if (pnpmDirMatch) {
           const [, pkgDir, scriptName] = pnpmDirMatch;
@@ -327,7 +414,6 @@ function checkDocsAndSkills() {
           continue;
         }
 
-        // Check file/directory path tokens
         if (isIgnorablePathToken(raw)) continue;
         const cleanToken = raw.replace(/#L\d+(?:-L\d+)?$/, '').replace(/\/$/, '');
         const resolved = resolveDocPath(docFile, cleanToken);
@@ -341,7 +427,8 @@ function checkDocsAndSkills() {
 
 checkSchemaExports();
 checkModuleLoader();
-checkSeedSequences();
+checkSeedSequencesAndMenus();
+checkRedisKeysAndHardDeletes();
 checkDrizzleJournal();
 checkDocsAndSkills();
 
@@ -353,4 +440,6 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
-console.log('check:repo passed: schemas, module-loader, seed sequences, drizzle journal, and AI docs/skills are in sync.');
+console.log(
+  'check:repo passed: schemas, module-loader, seed sequences/views, Redis keys, soft-delete, drizzle journal, and AI docs/skills are in sync.'
+);

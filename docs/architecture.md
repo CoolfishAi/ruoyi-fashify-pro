@@ -1,6 +1,6 @@
 # RuoYi-Fastify-Pro Architecture Reference
 
-Living reference for cross-cutting runtime contracts. Verify counts and registries with `pnpm check:repo`.
+Living reference for cross-cutting runtime contracts. Verify registries and invariants with `pnpm check:repo`.
 
 ## 1. Repository and module registry
 
@@ -30,50 +30,59 @@ The repository holds two standalone pnpm packages (`backend/` and `frontend/`). 
 
 Defined in `backend/src/app.ts`, `backend/src/framework/security/auth.ts`, `backend/src/framework/audit/operate-log-hook.ts`, and `backend/src/framework/response/error-handler.ts`.
 
-1. Fastify plugins execute in order: `helmet`, `cors`, `multipart` (20 MB, 5 files), Redis-backed `rateLimit`, `@fastify/jwt` default access secret, `@fastify/jwt` `refresh` namespace, `fastify-metrics` (`/metrics`, optional `METRICS_TOKEN` Bearer guard), and Swagger (`/docs`, enabled when `ENABLE_DOCS=true` or non-production).
+1. Fastify initializes `trustProxy` (configurable via `TRUST_PROXY`) and registers plugins in order: `helmet`, `cors` (default origins include `5173` and Playwright `5179`), `multipart` (20 MB, 5 files), Redis-backed `rateLimit`, `@fastify/jwt` default access secret, `@fastify/jwt` `refresh` namespace, `fastify-metrics` (`/metrics`, optional `METRICS_TOKEN` Bearer guard), and Swagger (`/docs`, enabled when `ENABLE_DOCS=true` or non-production).
 2. `onRequest` initializes `requestContext` (`AsyncLocalStorage`) with `requestId` and `tenantId` parsed from header `tenant-id` (fallback `1`), and records `requestStartTime` for audit timing.
 3. Route `preHandler` runs `authenticate`, `requirePermission(code)`, or `requirePlatformAdmin()`:
    - Verifies JWT access token and checks `tokenType === 'access'` and non-empty `jti`.
    - Rejects blacklisted `jti` via Redis `ruoyi:blacklist:<jti>`.
-   - Loads `AuthUserContext` from Redis cache (`ruoyi:perm:<tenantId>:<userId>`, TTL 300s) or PostgreSQL (verifies active non-expired tenant, active user, tenant package menu ceiling, active roles, and active menus).
+   - Loads `AuthUserContext` from Redis cache (`ruoyi:perm:<tenantId>:<userId>`, TTL 300s) or PostgreSQL (verifies active non-expired tenant, active user, tenant package menu ceiling with fail-closed `[]` for missing/disabled/empty non-platform packages, active roles, and active menus).
    - Overwrites `requestContext` store with verified `tenantId`, `userId`, `username`, `deptId`, and `isPlatformAdmin`, neutralizing forged `tenant-id` headers on authenticated routes.
 4. `fastify-type-provider-zod` validates `params`, `querystring`, and `body`, runs the handler, and serializes responses against declared `okSchema` or `pageSchema`.
-5. `onResponse` in `registerOperateLogHook` persists mutating `/admin-api/*` requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding login and refresh) into `infra_operate_log`, redacting `password`, `oldPassword`, `newPassword`, `refreshToken`, `accessToken`, and `secret`. Persistence failures log a warning without breaking the response.
+5. `onResponse` in `registerOperateLogHook` persists mutating `/admin-api/*` requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding login and refresh) into `infra_operate_log`, defaults unauthenticated `tenantId` to `1`, redacts keys listed in `SENSITIVE_KEYS` inside `backend/src/framework/audit/operate-log-hook.ts`, and wraps overlong JSON payloads in `{ truncated: true, preview }`. Persistence failures log a warning without breaking the response.
 6. Thrown errors go to `globalErrorHandler`.
 
-## 3. Database table matrix (20 tables)
+## 3. Database table matrix
 
-All 13 schema files are re-exported in `backend/src/framework/database/schema.ts`. Base column sets live in `backend/src/framework/database/base-columns.ts`.
+All module schema files are re-exported in `backend/src/framework/database/schema.ts`. Base column sets live in `backend/src/framework/database/base-columns.ts`.
 
-### Tenant-scoped tables (12 tables, `tenantColumns`, query via `tenantWhere()`)
+### Soft-deletable tenant-scoped tables (`tenantColumns`, query via `tenantWhere()`)
 
 | Table | Schema file | Delete mode | Unique constraints |
 | --- | --- | --- | --- |
 | `sys_dept` | `modules/system/dept/schema.ts` | Soft (`softDeleteValues`) | None |
 | `sys_post` | `modules/system/post/schema.ts` | Soft | `uq_sys_post_tenant_code (tenant_id, code)` |
-| `sys_user_post` | `modules/system/post/schema.ts` | Physical (join table) | `uq_sys_user_post (tenant_id, user_id, post_id)` |
 | `sys_role` | `modules/system/role/schema.ts` | Soft | `uq_sys_role_tenant_code (tenant_id, code)` |
-| `sys_role_menu` | `modules/system/role/schema.ts` | Physical (join table) | `uq_sys_role_menu (tenant_id, role_id, menu_id)` |
 | `sys_user` | `modules/system/user/schema.ts` | Soft | `uq_sys_user_tenant_username (tenant_id, username)` |
-| `sys_user_role` | `modules/system/user/schema.ts` | Physical (join table) | `uq_sys_user_role (tenant_id, user_id, role_id)` |
 | `sys_notice` | `modules/system/notice/schema.ts` | Soft | None |
 | `sys_notify_message` | `modules/system/notify/schema.ts` | Soft | None |
 | `infra_file` | `modules/infra/file/schema.ts` | Soft | None |
-| `infra_operate_log` | `modules/infra/log/schema.ts` | Retention cleanup | None |
+| `infra_operate_log` | `modules/infra/log/schema.ts` | Retention cleanup (`job/scheduler.ts`) | None |
 | `infra_login_log` | `modules/infra/log/schema.ts` | Append-only | None |
 
-### Platform and global tables (8 tables, `baseColumns`, query via `notDeletedWhere()`)
+### Tenant-scoped join tables (explicit `tenantId`, no `deleted` column)
+
+Query and delete using explicit `eq(table.tenantId, tenantId)` inside replacement transactions. Do not pass these tables to `tenantWhere()`.
+
+| Table | Schema file | Delete mode | Unique constraints |
+| --- | --- | --- | --- |
+| `sys_user_post` | `modules/system/post/schema.ts` | Physical (join table) | `uq_sys_user_post (tenant_id, user_id, post_id)` |
+| `sys_role_menu` | `modules/system/role/schema.ts` | Physical (join table) | `uq_sys_role_menu (tenant_id, role_id, menu_id)` |
+| `sys_user_role` | `modules/system/user/schema.ts` | Physical (join table) | `uq_sys_user_role (tenant_id, user_id, role_id)` |
+
+### Platform and global tables (`baseColumns`, query via `notDeletedWhere()`)
 
 | Table | Schema file | Mutation guard | Unique constraints |
 | --- | --- | --- | --- |
 | `sys_tenant_package` | `modules/system/tenant/schema.ts` | `requirePlatformAdmin()` | None |
 | `sys_tenant` | `modules/system/tenant/schema.ts` | `requirePlatformAdmin()` | None |
 | `sys_menu` | `modules/system/menu/schema.ts` | `requirePlatformAdmin()` | None |
-| `sys_dict_type` | `modules/system/dict/schema.ts` | `requirePermission('system:dict:*')` | `unique(type)` |
-| `sys_dict_data` | `modules/system/dict/schema.ts` | `requirePermission('system:dict:*')` | None |
+| `sys_dict_type` | `modules/system/dict/schema.ts` | `requirePlatformAdmin()` + `system:dict:*` | `unique(type)` |
+| `sys_dict_data` | `modules/system/dict/schema.ts` | `requirePlatformAdmin()` + `system:dict:*` | None |
 | `infra_config` | `modules/infra/config/schema.ts` | `requirePlatformAdmin()` | `unique(key)` |
 | `infra_job` | `modules/infra/job/schema.ts` | `requirePlatformAdmin()` | `uq_infra_job_name (name)` |
 | `infra_job_log` | `modules/infra/job/schema.ts` | Written by `jobScheduler` | None |
+
+Non-table platform-only endpoints also guard with `requirePlatformAdmin()`: `/admin-api/infra/codegen/*`, `/admin-api/infra/monitor/{server,redis}`, and `POST /admin-api/system/dict/refresh-cache`.
 
 All unique indexes above are full indexes without `WHERE deleted = false`. Soft-deleted rows still reserve unique values.
 
@@ -98,24 +107,24 @@ Evaluation rules:
 
 ## 5. Redis keyspace and cache invalidation matrix
 
-All keys live in `redisKeys` inside `backend/src/framework/security/constants.ts`.
+All keys live in `redisKeys` inside `backend/src/framework/security/constants.ts`. Atomic consumption uses `GETDEL` (requires Redis >= 6.2).
 
-| Key or pattern | Purpose | TTL | Invalidation trigger |
+| Key or pattern | Purpose | TTL | Invalidation or consumption |
 | --- | --- | --- | --- |
-| `ruoyi:session:<jti>` | Active online session payload | Access JWT TTL | Logout or force-logout (`revokeAccessSession`) |
-| `ruoyi:blacklist:<jti>` | Revoked access token guard | Remaining access TTL (min 60s) | Logout or force-logout |
-| `ruoyi:refresh:<jti>` | Single-use refresh token metadata | Refresh JWT TTL | Consumed on refresh (`consumeRefreshToken`) |
+| `ruoyi:session:<jti>` | Active online session payload (stores paired `refreshJti`) | Access JWT TTL | Logout or force-logout (`revokeAccessSession` + paired `refreshJti` deletion) |
+| `ruoyi:blacklist:<jti>` | Revoked access token guard (also checked during refresh) | Remaining access TTL (min 60s) | Logout or force-logout |
+| `ruoyi:refresh:<jti>` | Single-use refresh token metadata | Refresh JWT TTL | Atomic `GETDEL` in `consumeRefreshToken` or force-logout |
 | `ruoyi:perm:<tenantId>:<userId>` | Serialized `AuthUserContext` | 300s | User profile/status/role/delete: `invalidateUserPermCache` |
 | `ruoyi:perm:<tenantId>:*` | Tenant-wide permission caches | 300s | Role update/menu/data-scope/delete or tenant update/delete: `invalidateByPattern` |
 | `ruoyi:perm:*` | All permission caches | 300s | Menu create/update/delete or tenant package update: `invalidateByPattern` |
-| `ruoyi:dict:<dictType>` | Cached dict data list | 600s | Dict type or dict data mutation: `redis.del(dictCache(type))` or pattern clear |
+| `ruoyi:dict:<dictType>` | Cached dict data list | 600s | Dict type or dict data mutation: `redis.del(dictCache(type))` or `invalidateByPattern(redisKeys.dictPattern())` |
 | `ruoyi:login_fail:<tenantId>:<username>` | Consecutive password failure counter | 900s (locks at 5) | Successful login (`clearLoginFailure`) |
-| `ruoyi:captcha:<id>` | Math SVG captcha answer | 120s | Deleted immediately on verification |
-| `ruoyi:sse_ticket:<ticket>` | One-time SSE handshake identity | 30s | Deleted immediately on `GET /sse` handshake |
+| `ruoyi:captcha:<id>` | Math SVG captcha answer | 120s | Atomic `GETDEL` on verification |
+| `ruoyi:sse_ticket:<ticket>` | One-time SSE handshake identity | 30s | Atomic `GETDEL` on `GET /sse` handshake |
 | `ruoyi:job_lock:<jobId>` | Distributed cron execution lock (`NX`) | 55s | Expires automatically |
 | `ruoyi:channel:notify` | Redis Pub/Sub broadcast channel for multi-instance SSE | N/A | Published on `sseManager.publish` |
 
-## 6. Error and response contract
+## 6. Error, file security, and response contracts
 
 - Success envelope: `{ code: 0, data, msg: 'ok' }`, page payload `{ list, total }`.
 - `BizError(code, msg, statusCode = 200)` defaults to HTTP `200` with non-zero `code`. Explicit HTTP status codes (`401`, `403`, `404`) are passed as the third argument when transport semantics require them.
@@ -128,10 +137,11 @@ All keys live in `redisKeys` inside `backend/src/framework/security/constants.ts
   - `1002000005` missing or invalid captcha
   - `1002000006` user account disabled
 - `globalErrorHandler` translates Zod validation errors to HTTP `400`, PostgreSQL `23505` (unique conflict) to HTTP `409`, PostgreSQL `23503` (foreign key) and `22P02` (invalid syntax) to HTTP `400`, and rate limit rejections to HTTP `429`.
+- File endpoints (`backend/src/modules/infra/file/routes.ts`) require `infra:file:create` for uploads; content downloads enforce `deleted = false` and emit `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, and `Content-Disposition: attachment` for active MIME types.
 
 ## 7. Frontend runtime architecture
 
-- **Transport (`frontend/src/utils/request.ts`).** Default export `http` wraps a shared Axios client with base URL `VITE_API_BASE_URL || '/admin-api'`. Request interceptor injects `Authorization` and `tenant-id`. Response interceptor unwraps `code === 0`, deduplicates error toasts within 1.5s, queues concurrent `401` requests behind one `POST /system/auth/refresh-token` call, and redirects to `/login` when refresh fails.
-- **Dynamic routing (`frontend/src/router/guard.ts` and `frontend/src/router/index.ts`).** On first authenticated navigation, the guard calls `usePermissionStore().fetchPermissionInfo()` and registers every leaf menu (`type === 2`) via `registerDynamicRoutes()`, resolving `menu.component` through `import.meta.glob('../views/**/*.vue')`, then appends the catch-all 404 route last.
+- **Transport (`frontend/src/utils/request.ts`).** Default export `http` wraps a shared Axios client with base URL `VITE_API_BASE_URL || '/admin-api'`. Request interceptor injects `Authorization` and `tenant-id`. Response interceptor unwraps `code === 0`, deduplicates error toasts within 1.5s, queues concurrent `401` requests behind one `POST /system/auth/refresh-token` call, and on unrecoverable `401` resets `auth`, `permission`, `tagsView`, and `notify` stores plus `resetDynamicRoutes()` before redirecting to `/login`.
+- **Dynamic routing (`frontend/src/router/guard.ts` and `frontend/src/router/index.ts`).** On first authenticated navigation, the guard calls `usePermissionStore().fetchPermissionInfo()`, registers every leaf menu (`type === 2`) via `registerDynamicRoutes()` resolving `menu.component` through `import.meta.glob('../views/**/*.vue')`, appends the catch-all 404 route last, and retries the original target with `{ path, query, hash, replace: true }`.
 - **Permissions (`frontend/src/directives/permission.ts`).** Global `v-hasPermi` and `v-hasRole` directives remove DOM nodes when `permissionStore.hasPermission` or `hasRole` fails.
 - **Realtime notifications (`frontend/src/store/modules/notify.ts`).** `connectSse()` calls `POST /system/notify/sse-ticket` and connects `EventSource` to `/admin-api/system/notify/sse?ticket=<ticket>` with exponential backoff reconnect up to 30s.

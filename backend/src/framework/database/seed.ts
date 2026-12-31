@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import bcrypt from 'bcryptjs';
+import { and, eq, inArray } from 'drizzle-orm';
 import { db, pool } from './index';
 import { sysDept } from '@/modules/system/dept/schema';
 import { sysDictData, sysDictType } from '@/modules/system/dict/schema';
@@ -162,6 +163,11 @@ async function seed() {
     .insert(sysUserPost)
     .values({ id: 1, userId: 1, postId: 1, tenantId: 1 })
     .onConflictDoNothing();
+
+  // Clean legacy pre-P0 seed menu rows (id 3,4,5) superseded by IDs 11..13
+  await db
+    .delete(sysMenu)
+    .where(and(inArray(sysMenu.id, [3, 4, 5]), eq(sysMenu.parentId, 1)));
 
   // Upsert seeded menu tree cleanly so old 5-row dev DBs upgrade to full menus
   for (const menu of SEED_MENUS) {

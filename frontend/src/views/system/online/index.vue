@@ -38,10 +38,10 @@
 <script setup lang="ts">
 import { onMounted } from 'vue';
 import { ElMessage } from 'element-plus';
+import { deleteAdminApiSystemOnlineForceLogout, getAdminApiSystemOnlinePage, unwrapApi } from '@/api';
 import ProPagination from '@/components/ProPagination.vue';
 import TableToolbar from '@/components/TableToolbar.vue';
 import { useTable } from '@/hooks/useTable';
-import http, { type PageData } from '@/utils/request';
 
 defineOptions({ name: 'SystemOnline' });
 
@@ -60,12 +60,18 @@ const { loading, list, total, query, fetchList, handleSearch, handleReset, after
   OnlineSession,
   { username: string }
 >(
-  (params, signal) => http.get<PageData<OnlineSession>>('/system/online/page', { ...params, username: params.username || undefined }, { signal }),
+  (params, signal) =>
+    unwrapApi(
+      getAdminApiSystemOnlinePage(
+        { pageNo: params.pageNo, pageSize: params.pageSize, username: params.username || undefined },
+        { signal }
+      )
+    ),
   { username: '' }
 );
 
 async function forceLogout(jti: string) {
-  await http.delete('/system/online/force-logout', { jti });
+  await unwrapApi(deleteAdminApiSystemOnlineForceLogout({ jti }));
   ElMessage.success('已强制下线');
   afterDelete();
 }

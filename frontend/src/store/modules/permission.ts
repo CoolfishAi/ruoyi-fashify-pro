@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import { getAdminApiSystemAuthGetPermissionInfo, unwrapApi } from '@/api';
 import { useAuthStore, type AuthUserProfile } from '@/store/modules/auth';
-import http from '@/utils/request';
 
 export interface MenuNode {
   id: number;
@@ -32,9 +32,9 @@ export const usePermissionStore = defineStore('permission', () => {
   const menus = ref<MenuNode[]>([]);
   const loaded = ref(false);
 
-  async function fetchPermissionInfo() {
+  async function fetchPermissionInfo(): Promise<PermissionInfoResponse> {
     const authStore = useAuthStore();
-    const res = await http.get<PermissionInfoResponse>('/system/auth/get-permission-info');
+    const res = await unwrapApi(getAdminApiSystemAuthGetPermissionInfo());
     authStore.setUser(res.user);
     roles.value = res.roles;
     permissions.value = res.permissions;

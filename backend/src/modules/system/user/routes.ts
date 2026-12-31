@@ -18,7 +18,7 @@ import { booleanOkSchema, idOkSchema, okSchema, pageSchema, toIso } from '@/fram
 import { authenticate, requirePermission } from '@/framework/security/auth';
 import { SUPER_ADMIN_ROLE_CODE } from '@/framework/security/constants';
 import { buildDataScopeSql, resolveDataScope } from '@/framework/security/data-scope';
-import { invalidateUserPermCache } from '@/framework/security/session';
+import { invalidateUserPermCache, revokeAllUserSessions } from '@/framework/security/session';
 import { sysDept } from '@/modules/system/dept/schema';
 import { sysPost, sysUserPost } from '@/modules/system/post/schema';
 import { sysRole } from '@/modules/system/role/schema';
@@ -338,6 +338,9 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         .update(sysUser)
         .set({ password: passwordHash, ...auditUpdateFields() })
         .where(eq(sysUser.id, user.id));
+      await revokeAllUserSessions(app.redis, authUser.tenantId, authUser.userId, {
+        excludeJti: request.accessJti,
+      });
       return ok(true);
     }
   );
@@ -481,7 +484,11 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         }
       });
 
-      await invalidateUserPermCache(app.redis, tenantId, id);
+      if (body.status !== 0) {
+        await revokeAllUserSessions(app.redis, tenantId, id);
+      } else {
+        await invalidateUserPermCache(app.redis, tenantId, id);
+      }
       return ok(true);
     }
   );
@@ -511,7 +518,11 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         .where(tenantWhere(sysUser, eq(sysUser.id, request.body.id), scopeSql))
         .returning({ id: sysUser.id });
       if (updated.length === 0) throw new BizError(404, '用户不存在', 404);
-      await invalidateUserPermCache(app.redis, tenantId, request.body.id);
+      if (request.body.status !== 0) {
+        await revokeAllUserSessions(app.redis, tenantId, request.body.id);
+      } else {
+        await invalidateUserPermCache(app.redis, tenantId, request.body.id);
+      }
       return ok(true);
     }
   );
@@ -541,6 +552,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         .where(tenantWhere(sysUser, eq(sysUser.id, request.body.id), scopeSql))
         .returning({ id: sysUser.id });
       if (updated.length === 0) throw new BizError(404, '用户不存在', 404);
+      await revokeAllUserSessions(app.redis, getCurrentTenantId(), request.body.id);
       return ok(true);
     }
   );
@@ -613,7 +625,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         .returning({ id: sysUser.id });
       if (deleted.length === 0) throw new BizError(404, '用户不存在', 404);
 
-      await invalidateUserPermCache(app.redis, tenantId, id);
+      await revokeAllUserSessions(app.redis, tenantId, id);
       return ok(true);
     }
   );

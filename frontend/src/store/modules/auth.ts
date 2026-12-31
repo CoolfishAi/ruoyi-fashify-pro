@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
-import http from '@/utils/request';
+import { postAdminApiSystemAuthLogout } from '@/api';
 
 export interface AuthUserProfile {
   id: number;
@@ -55,7 +55,7 @@ export const useAuthStore = defineStore('auth', () => {
     const rt = refreshToken.value;
     try {
       if (accessToken.value) {
-        await http.post('/system/auth/logout', rt ? { refreshToken: rt } : {});
+        await postAdminApiSystemAuthLogout(rt ? { refreshToken: rt } : {});
       }
     } catch {
       // proceed with local cleanup even if token already expired

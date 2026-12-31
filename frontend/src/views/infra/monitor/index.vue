@@ -67,7 +67,12 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import http from '@/utils/request';
+import {
+  getAdminApiInfraMonitorHealth,
+  getAdminApiInfraMonitorRedis,
+  getAdminApiInfraMonitorServer,
+  unwrapApi,
+} from '@/api';
 
 defineOptions({ name: 'InfraMonitor' });
 
@@ -127,9 +132,9 @@ async function refreshAll() {
   loading.value = true;
   try {
     const [h, s, r] = await Promise.all([
-      http.get<HealthData>('/infra/monitor/health'),
-      http.get<ServerData>('/infra/monitor/server'),
-      http.get<RedisData>('/infra/monitor/redis'),
+      unwrapApi(getAdminApiInfraMonitorHealth()),
+      unwrapApi(getAdminApiInfraMonitorServer()),
+      unwrapApi(getAdminApiInfraMonitorRedis()),
     ]);
     health.value = h;
     server.value = s;

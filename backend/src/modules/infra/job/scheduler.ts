@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Cron } from 'croner';
 import { and, eq, lt } from 'drizzle-orm';
 import type Redis from 'ioredis';
@@ -7,6 +8,14 @@ import { infraOperateLog } from '@/modules/infra/log/schema';
 import { infraJob, infraJobLog } from './schema';
 
 export type JobHandlerFn = (param: string, redis: Redis) => Promise<string>;
+
+const RELEASE_LOCK_LUA = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("del", KEYS[1])
+else
+  return 0
+end
+`;
 
 const JOB_HANDLERS: Record<string, { label: string; fn: JobHandlerFn }> = {
   demoHeartbeat: {
@@ -62,16 +71,54 @@ export function validateCronExpression(expr: string): boolean {
 class JobScheduler {
   private readonly timers = new Map<number, Cron>();
   private redis: Redis | null = null;
+  private subRedis: Redis | null = null;
 
   async start(redis: Redis) {
     this.redis = redis;
     if (process.env.NODE_ENV === 'test') return;
+
+    if (!this.subRedis) {
+      const sub = redis.duplicate();
+      this.subRedis = sub;
+      sub.subscribe(redisKeys.jobSyncChannel()).catch(() => {});
+      sub.on('message', (_channel, raw) => {
+        try {
+          const parsed = JSON.parse(raw) as { jobId?: number };
+          if (typeof parsed.jobId === 'number') {
+            void this.reloadJob(parsed.jobId);
+          }
+        } catch {
+          // ignore malformed sync message
+        }
+      });
+    }
+
     const jobs = await db
       .select()
       .from(infraJob)
       .where(and(eq(infraJob.deleted, false), eq(infraJob.status, 0)));
     for (const job of jobs) {
       this.schedule(job);
+    }
+  }
+
+  async reloadJob(jobId: number) {
+    const [job] = await db
+      .select()
+      .from(infraJob)
+      .where(and(eq(infraJob.id, jobId), eq(infraJob.deleted, false)));
+    if (!job || job.status !== 0) {
+      this.unschedule(jobId);
+      return;
+    }
+    this.schedule(job);
+  }
+
+  async syncJob(jobId: number, redis?: Redis) {
+    await this.reloadJob(jobId);
+    const client = redis ?? this.redis;
+    if (client && process.env.NODE_ENV !== 'test') {
+      await client.publish(redisKeys.jobSyncChannel(), JSON.stringify({ jobId })).catch(() => {});
     }
   }
 
@@ -82,9 +129,6 @@ class JobScheduler {
 
     const task = new Cron(job.cronExpression, async () => {
       if (!this.redis) return;
-      const lockKey = redisKeys.jobLock(job.id);
-      const acquired = await this.redis.set(lockKey, '1', 'PX', 55_000, 'NX');
-      if (!acquired) return;
       await this.executeOnce(job.id, this.redis);
     });
     this.timers.set(job.id, task);
@@ -99,53 +143,69 @@ class JobScheduler {
   }
 
   async executeOnce(jobId: number, redis: Redis): Promise<{ status: number; duration: number; result: string }> {
-    const [job] = await db
-      .select()
-      .from(infraJob)
-      .where(and(eq(infraJob.id, jobId), eq(infraJob.deleted, false)));
-    if (!job) {
-      return { status: 1, duration: 0, result: 'Job not found' };
+    const lockKey = redisKeys.jobLock(jobId);
+    const lockToken = randomUUID();
+    const acquired = await redis.set(lockKey, lockToken, 'PX', 55_000, 'NX');
+    if (!acquired) {
+      return { status: 1, duration: 0, result: 'Job is already running on another worker' };
     }
-
-    const handler = JOB_HANDLERS[job.handlerName];
-    const beginTime = new Date();
-    let status = 0;
-    let result = '';
 
     try {
-      if (!handler) {
-        throw new Error(`Unknown handler: ${job.handlerName}`);
+      const [job] = await db
+        .select()
+        .from(infraJob)
+        .where(and(eq(infraJob.id, jobId), eq(infraJob.deleted, false)));
+      if (!job) {
+        return { status: 1, duration: 0, result: 'Job not found' };
       }
-      result = await handler.fn(job.handlerParam, redis);
-    } catch (err) {
-      status = 1;
-      result = err instanceof Error ? err.message : String(err);
+
+      const handler = JOB_HANDLERS[job.handlerName];
+      const beginTime = new Date();
+      let status = 0;
+      let result = '';
+
+      try {
+        if (!handler) {
+          throw new Error(`Unknown handler: ${job.handlerName}`);
+        }
+        result = await handler.fn(job.handlerParam, redis);
+      } catch (err) {
+        status = 1;
+        result = err instanceof Error ? err.message : String(err);
+      }
+
+      const endTime = new Date();
+      const duration = endTime.getTime() - beginTime.getTime();
+
+      await db.insert(infraJobLog).values({
+        jobId: job.id,
+        handlerName: job.handlerName,
+        handlerParam: job.handlerParam,
+        status,
+        duration,
+        result: result.slice(0, 2000),
+        beginTime,
+        endTime,
+        creator: 'scheduler',
+        updater: 'scheduler',
+      });
+
+      return { status, duration, result };
+    } finally {
+      await redis.eval(RELEASE_LOCK_LUA, 1, lockKey, lockToken).catch(() => {});
     }
-
-    const endTime = new Date();
-    const duration = endTime.getTime() - beginTime.getTime();
-
-    await db.insert(infraJobLog).values({
-      jobId: job.id,
-      handlerName: job.handlerName,
-      handlerParam: job.handlerParam,
-      status,
-      duration,
-      result: result.slice(0, 2000),
-      beginTime,
-      endTime,
-      creator: 'scheduler',
-      updater: 'scheduler',
-    });
-
-    return { status, duration, result };
   }
 
-  stopAll() {
+  async stopAll() {
     for (const task of this.timers.values()) {
       task.stop();
     }
     this.timers.clear();
+    if (this.subRedis) {
+      const sub = this.subRedis;
+      this.subRedis = null;
+      await sub.quit().catch(() => {});
+    }
   }
 }
 

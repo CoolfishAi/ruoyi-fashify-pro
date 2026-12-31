@@ -71,12 +71,18 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import {
+  deleteAdminApiSystemPostDelete,
+  getAdminApiSystemPostPage,
+  postAdminApiSystemPostCreate,
+  putAdminApiSystemPostUpdate,
+  unwrapApi,
+} from '@/api';
 import DictSelect from '@/components/DictSelect.vue';
 import DictTag from '@/components/DictTag.vue';
 import ProPagination from '@/components/ProPagination.vue';
 import TableToolbar from '@/components/TableToolbar.vue';
 import { useTable } from '@/hooks/useTable';
-import http, { type PageData } from '@/utils/request';
 
 defineOptions({ name: 'SystemPost' });
 
@@ -99,10 +105,17 @@ const { loading, list, total, query, fetchList, handleSearch, handleReset, after
   { name: string; code: string; status: number | undefined }
 >(
   (params, signal) =>
-    http.get<PageData<PostRow>>(
-      '/system/post/page',
-      { ...params, name: params.name || undefined, code: params.code || undefined },
-      { signal }
+    unwrapApi(
+      getAdminApiSystemPostPage(
+        {
+          pageNo: params.pageNo,
+          pageSize: params.pageSize,
+          name: params.name || undefined,
+          code: params.code || undefined,
+          status: params.status,
+        },
+        { signal }
+      )
     ),
   { name: '', code: '', status: undefined }
 );
@@ -136,11 +149,11 @@ async function handleSubmit() {
   submitting.value = true;
   try {
     if (form.id) {
-      await http.put('/system/post/update', form);
+      await unwrapApi(putAdminApiSystemPostUpdate(form));
       ElMessage.success('岗位已更新');
     } else {
       const { id: _i, ...payload } = form;
-      await http.post('/system/post/create', payload);
+      await unwrapApi(postAdminApiSystemPostCreate(payload));
       ElMessage.success('岗位已创建');
     }
     dialogOpen.value = false;
@@ -151,7 +164,7 @@ async function handleSubmit() {
 }
 
 async function handleDelete(id: number) {
-  await http.delete('/system/post/delete', { id });
+  await unwrapApi(deleteAdminApiSystemPostDelete({ id }));
   ElMessage.success('删除成功');
   afterDelete();
 }

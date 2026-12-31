@@ -9,35 +9,35 @@ Inspect the actual diff (`git diff` or PR diff) and report only concrete finding
 
 ## 1. Multi-tenant and platform security
 
-- Every query and update on the 12 `tenantColumns` tables (`docs/architecture.md`) filters via `tenantWhere()`. Check joins and subqueries (`sys_dept`, `sys_role`, `sys_post`, `sys_user`) so foreign IDs from another tenant cannot be bound.
-- Platform-global table mutations (`sys_tenant`, `sys_tenant_package`, `sys_menu`, `infra_config`, `infra_job`) include `requirePlatformAdmin()` in `preHandler`.
+- Queries and updates on `tenantColumns` tables (`docs/architecture.md`) filter via `tenantWhere()`. Join tables without `deleted` (`sys_user_role`, `sys_user_post`, `sys_role_menu`) filter explicitly by `eq(table.tenantId, tenantId)`. Verify foreign IDs (`deptId`, `roleIds`, `postIds`) belong to the same tenant.
+- Platform mutations and platform-only endpoints (`sys_tenant`, `sys_tenant_package`, `sys_menu`, `sys_dict_type`/`sys_dict_data` writes and cache refresh, `infra_config`, `infra_job`, `/infra/codegen/*`, `/infra/monitor/{server,redis}`) include `requirePlatformAdmin()` in `preHandler`.
 - No route trusts raw `request.headers['tenant-id']` after `authenticate` when `request.authUser.tenantId` or `getCurrentTenantId()` is available.
-- Ordinary tenants cannot assign `super_admin` role codes or menus outside their `sys_tenant_package.menuIds`.
-- Dept-scoped listings apply `resolveDataScope` and `buildDataScopeSql` from `backend/src/framework/security/data-scope.ts`.
+- Ordinary tenants cannot assign `super_admin` role codes, escalate into broader roles/depts outside their data scope, or exceed `sys_tenant_package.menuIds` (fail-closed `[]` when package is missing/disabled/empty).
+- Dept-scoped mutations and listings enforce `resolveDataScope` and `buildDataScopeSql` from `backend/src/framework/security/data-scope.ts`.
 
-## 2. Cache invalidation and session safety
+## 2. Cache invalidation, tokens, and session safety
 
-- User status, dept, role, or profile mutations call `invalidateUserPermCache(app.redis, tenantId, userId)`.
-- Role or tenant mutations call `invalidateByPattern(app.redis, redisKeys.permTenantPattern(tenantId))`.
-- Menu or tenant package mutations call `invalidateByPattern(app.redis, redisKeys.permAllPattern())`.
-- Dict type or dict data mutations clear `redisKeys.dictCache(dictType)`.
-- Logout and force-logout call `revokeAccessSession` so the access `jti` enters `ruoyi:blacklist:*`.
+- Verify every auth/user/role/menu/tenant/package/dict mutation invalidates the matching `ruoyi:*` keys listed in `docs/architecture.md` §5, imported from `redisKeys` in `backend/src/framework/security/constants.ts`.
+- Single-use tokens (refresh token, captcha, SSE ticket) consume atomically via `redis.getdel`.
+- Logout and force-logout revoke both access `jti` (`ruoyi:blacklist:*`) and paired `refreshJti`.
 - SSE endpoints use 30-second one-time Redis tickets (`POST /sse-ticket` and `GET /sse?ticket=`), never `?token=<jwt>`.
 
-## 3. Data integrity, audit logs, and responses
+## 3. Data integrity, audit logs, files, and responses
 
-- Soft-deletable entity tables use `softDeleteValues()` rather than `db.delete(...)` (only join tables `sys_user_role`, `sys_user_post`, `sys_role_menu` and log retention cleanup physically delete).
+- Soft-deletable entity tables use `softDeleteValues()` rather than `db.delete(...)`.
 - Schema changes include generated SQL plus `backend/drizzle/meta/_journal.json` (no `db:push`-only changes).
-- Explicit-ID inserts in `backend/src/framework/database/seed.ts` appear in `seededTables` and use `.onConflictDoNothing()`.
+- Explicit-ID inserts in `backend/src/framework/database/seed.ts` appear in `seededTables` and stay idempotent; `SEED_MENUS` leaf components exist under `frontend/src/views/`.
 - Routes declare `FastifyPluginAsyncZod` with `okSchema` or `pageSchema` responses and format `Date` values with `toIso()`.
-- New password, token, or secret fields are listed in `SENSITIVE_KEYS` inside `backend/src/framework/audit/operate-log-hook.ts`.
+- New password, token, or secret fields are covered in `SENSITIVE_KEYS` inside `backend/src/framework/audit/operate-log-hook.ts`.
+- File endpoints enforce `infra:file:create` on upload, `deleted = false` on download, safe `Content-Disposition` encoding for non-ASCII filenames, and `nosniff` + `CSP sandbox` headers.
 
 ## 4. Frontend contract
 
-- Views and stores call `http.<method><T>` (1 type argument) from `frontend/src/utils/request.ts` rather than raw `axios` or legacy 2-generic calls.
-- Action buttons use `v-hasPermi` or `v-hasRole`, and pages rely on dynamic routes from `sys_menu` rather than hardcoded sidebar arrays.
-- API calls never use path traversal like `/admin-api/../health`.
+- Views, stores, hooks, and components call `http.<method><T>` (1 type argument) from `frontend/src/utils/request.ts`, never raw `axios` or legacy 2-generic calls.
+- Action controls match backend permissions with `v-hasPermi` or `v-hasRole`, including shared dialogs like `FileSpaceDialog.vue`.
+- Unrecoverable `401` and logout/guard failure paths reset `auth`, `permission`, `tagsView`, and `notify` stores plus `resetDynamicRoutes()`.
+- No `/admin-api/..` path traversal or `/sse?token=` query strings.
 
 ## 5. Verification proof
 
-- Confirm `pnpm check:repo`, `pnpm typecheck`, `pnpm lint`, `pnpm test:backend`, and `pnpm build` passed on the current head, plus `pnpm test:e2e` for UI or auth changes.
+- Confirm `pnpm verify` (`check:repo`, `typecheck`, `lint`, `test:backend`, `build`) passed on the current head, plus `pnpm test:e2e` for UI, auth, or routing changes.

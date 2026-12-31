@@ -135,7 +135,7 @@ export const jobRoutes: FastifyPluginAsyncZod = async (app) => {
         .insert(infraJob)
         .values({ ...request.body, ...auditCreateFields() })
         .returning();
-      jobScheduler.schedule(created);
+      await jobScheduler.syncJob(created.id, app.redis);
       return ok({ id: created.id });
     }
   );
@@ -173,7 +173,7 @@ export const jobRoutes: FastifyPluginAsyncZod = async (app) => {
         .where(notDeletedWhere(infraJob, eq(infraJob.id, id)))
         .returning();
       if (!updated) throw new BizError(404, '定时任务不存在', 404);
-      jobScheduler.schedule(updated);
+      await jobScheduler.syncJob(updated.id, app.redis);
       return ok(true);
     }
   );
@@ -198,7 +198,7 @@ export const jobRoutes: FastifyPluginAsyncZod = async (app) => {
         .where(notDeletedWhere(infraJob, eq(infraJob.id, request.body.id)))
         .returning();
       if (!updated) throw new BizError(404, '定时任务不存在', 404);
-      jobScheduler.schedule(updated);
+      await jobScheduler.syncJob(updated.id, app.redis);
       return ok(true);
     }
   );
@@ -238,13 +238,13 @@ export const jobRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (request) => {
-      jobScheduler.unschedule(request.query.id);
       const deleted = await db
         .update(infraJob)
         .set(softDeleteValues())
         .where(notDeletedWhere(infraJob, eq(infraJob.id, request.query.id)))
         .returning({ id: infraJob.id });
       if (deleted.length === 0) throw new BizError(404, '定时任务不存在', 404);
+      await jobScheduler.syncJob(request.query.id, app.redis);
       return ok(true);
     }
   );

@@ -142,7 +142,7 @@ jobs:
       - run: pnpm --dir backend build
       - name: Start backend and run Playwright E2E
         run: |
-          node backend/dist/server.js &
+          (cd backend && node dist/server.js) &
           BACKEND_PID=$!
           trap "kill $BACKEND_PID 2>/dev/null || true" EXIT
           for i in $(seq 1 30); do

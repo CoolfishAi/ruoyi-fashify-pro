@@ -352,7 +352,7 @@ export const dictRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async () => {
-      await invalidateByPattern(app.redis, 'ruoyi:dict:*');
+      await invalidateByPattern(app.redis, redisKeys.dictPattern());
       return ok(true);
     }
   );

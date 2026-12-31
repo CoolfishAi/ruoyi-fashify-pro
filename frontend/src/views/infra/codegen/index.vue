@@ -54,7 +54,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { ElMessage } from 'element-plus';
-import http from '@/utils/request';
+import { getAdminApiInfraCodegenPreview, getAdminApiInfraCodegenTables, unwrapApi } from '@/api';
 
 defineOptions({ name: 'InfraCodegen' });
 
@@ -86,7 +86,7 @@ const filteredTables = computed(() => {
 async function loadTables() {
   tablesLoading.value = true;
   try {
-    tables.value = await http.get<TableSummary[]>('/infra/codegen/tables');
+    tables.value = await unwrapApi(getAdminApiInfraCodegenTables());
     if (!selectedTable.value && tables.value.length > 0) {
       await previewTable(tables.value[0].tableName);
     }
@@ -99,7 +99,7 @@ async function previewTable(tableName: string) {
   selectedTable.value = tableName;
   previewLoading.value = true;
   try {
-    const res = await http.get<PreviewResponse>('/infra/codegen/preview', { tableName });
+    const res = await unwrapApi(getAdminApiInfraCodegenPreview({ tableName }));
     preview.value = res;
     activeFile.value = res.files[0]?.filename ?? '';
   } finally {

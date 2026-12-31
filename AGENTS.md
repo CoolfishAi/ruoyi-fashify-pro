@@ -1,6 +1,6 @@
 # RuoYi-Fastify-Pro Agent Guide
 
-This repository contains two independent pnpm packages (`backend/` and `frontend/`) with separate lockfiles and no pnpm workspace. Root `package.json` is a thin command runner.
+This repository contains two independent pnpm packages (`backend/` and `frontend/`) with separate lockfiles and no pnpm workspace. Root `package.json` holds ESLint and thin root scripts (run `pnpm install` at root once before `pnpm lint`).
 
 ## Source of truth order
 
@@ -12,13 +12,13 @@ This repository contains two independent pnpm packages (`backend/` and `frontend
 
 ## Local environment and ports
 
-Start infrastructure first with `docker compose up -d --wait`.
+Start infrastructure with `docker compose up -d --wait` (if another host container already binds `6379`, start only `docker compose up -d --wait postgres` and reuse local Redis 7 without running `FLUSHDB`/`FLUSHALL`).
 
 | Service | Address | Notes |
 | --- | --- | --- |
 | PostgreSQL 16 | `127.0.0.1:5433` | Host port is `5433`, mapped to container `5432` in `docker-compose.yml` |
-| Redis 7 | `127.0.0.1:6379` | Sessions, blacklist, permission cache, dict cache, SSE Pub/Sub, job locks |
-| Backend API | `127.0.0.1:3000` | Swagger `/docs`, health `/health`, Prometheus `/metrics` |
+| Redis 7 (>= 6.2) | `127.0.0.1:6379` | Sessions, blacklist, permission/dict caches, atomic `GETDEL` tokens, SSE Pub/Sub, job locks |
+| Backend API | `127.0.0.1:3000` | Start via `pnpm --dir backend dev` or `pnpm --dir backend start` so `cwd` is `backend/` |
 | Frontend dev | `127.0.0.1:5173` | Vite proxies `/admin-api` and `/health` to `127.0.0.1:3000` |
 | Playwright E2E | `127.0.0.1:5179` | Starts isolated Vite server with `--strictPort`; requires backend on `3000` |
 
@@ -30,9 +30,9 @@ Run from repository root unless noted.
 
 | Command | Purpose |
 | --- | --- |
-| `pnpm check:repo` | Verify schema exports, route registration, seed sequences, and AI doc links |
+| `pnpm check:repo` | Verify schema exports, route registration, seed sequences/views, Redis keys, soft-delete, and AI docs |
 | `pnpm typecheck` | Run `tsc --noEmit` in `backend/` and `vue-tsc --noEmit` in `frontend/` |
-| `pnpm lint` | Run ESLint across `backend/src`, `backend/tests`, and `frontend/src` |
+| `pnpm lint` | Run ESLint across `backend/src`, `backend/tests`, `frontend/src`, `frontend/tests`, and `scripts/` |
 | `pnpm db:migrate` | Apply versioned Drizzle SQL migrations in `backend/drizzle/` |
 | `pnpm db:seed` | Run idempotent seed and PostgreSQL `setval` sequence sync |
 | `pnpm test:backend` | Run backend Vitest integration suite against real PG `5433` and Redis `6379` |
@@ -42,10 +42,10 @@ Run from repository root unless noted.
 
 ## Cross-stack non-negotiable rules
 
-1. **Multi-tenant and platform isolation.** Tables with `tenantColumns` must filter through `tenantWhere()`. Platform tables with `baseColumns` must filter through `notDeletedWhere()`, and platform-only mutations must guard with `requirePlatformAdmin()`.
-2. **Versioned database migrations only.** Never use `pnpm --dir backend db:push` to deliver schema changes. Edit `schema.ts`, run `db:generate`, review SQL under `backend/drizzle/`, and apply with `pnpm db:migrate`.
-3. **Single registries stay in sync.** Every `backend/src/modules/**/schema.ts` must be exported from `backend/src/framework/database/schema.ts`. Every `backend/src/modules/**/routes.ts` must be registered in `backend/src/framework/module-loader.ts`. Every table inserted with explicit `id` in `backend/src/framework/database/seed.ts` must appear in `seededTables`.
-4. **Invalidate Redis caches on mutation.** Changing users, roles, menus, tenants, tenant packages, or dicts must clear the corresponding `ruoyi:*` keys defined in `backend/src/framework/security/constants.ts`.
+1. **Multi-tenant and platform isolation.** Tables with `tenantColumns` filter through `tenantWhere()`. Join tables with `tenantId` and no `deleted` column (`sys_user_role`, `sys_user_post`, `sys_role_menu`) filter explicitly by `eq(table.tenantId, tenantId)`. Platform tables with `baseColumns` filter through `notDeletedWhere()`, and platform-only endpoints guard with `requirePlatformAdmin()`.
+2. **Versioned database migrations only.** Never use `pnpm --dir backend db:push` to deliver schema changes. Edit `schema.ts`, run `pnpm --dir backend db:generate`, review SQL under `backend/drizzle/`, and apply with `pnpm db:migrate`.
+3. **Single registries stay in sync.** Keep `backend/src/framework/database/schema.ts`, `backend/src/framework/module-loader.ts`, `backend/src/framework/database/seed.ts` (`seededTables` and `SEED_MENUS` views), and `backend/src/framework/security/constants.ts` (`redisKeys`) synchronized; `pnpm check:repo` enforces them.
+4. **Invalidate Redis caches on mutation.** Changing users, roles, menus, tenants, tenant packages, or dicts must clear the matching `ruoyi:*` keys listed in `docs/architecture.md`.
 5. **Typed envelope and serialization.** Backend routes declare `okSchema` or `pageSchema` responses and format timestamps with `toIso()`. Business errors throw `BizError`. Frontend calls use `http` from `frontend/src/utils/request.ts` (single type argument, unwraps `code === 0`).
 6. **Verify before reporting done.** Run `pnpm check:repo` and the scope-matched checks in `.agents/skills/verify-change/SKILL.md`.
 
