@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { postAdminApiSystemAuthLogout } from '@/api';
+import { postAdminApiSystemAuthLogout, unwrapApi } from '@/api';
 
 export interface AuthUserProfile {
   id: number;
@@ -71,7 +71,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const at = localStorage.getItem('accessToken') || get().accessToken;
     try {
       if (at || rt) {
-        await postAdminApiSystemAuthLogout(rt ? { refreshToken: rt } : {});
+        await unwrapApi(postAdminApiSystemAuthLogout(rt ? { refreshToken: rt } : {}));
       }
     } catch {
       // proceed with local cleanup even if token already expired

@@ -106,18 +106,22 @@ async function attemptTokenRefresh(): Promise<RefreshResult> {
     );
     const body = res.data;
     if (body.code === 0 && body.data?.accessToken) {
+      let authStoreModule: typeof import('@/store/auth') | null = null;
+      try {
+        authStoreModule = await import('@/store/auth');
+      } catch {
+        // store may not be ready in isolated environments
+      }
       if (localStorage.getItem('refreshToken') !== refreshToken) {
         resolveRefreshWaiters({ status: 'stale' });
         return { status: 'stale' };
       }
-      localStorage.setItem('accessToken', body.data.accessToken);
-      localStorage.setItem('refreshToken', body.data.refreshToken);
-      localStorage.setItem('expiresTime', String(body.data.expiresTime));
-      try {
-        const { useAuthStore } = await import('@/store/auth');
-        useAuthStore.getState().setTokens(body.data);
-      } catch {
-        // store may not be ready in isolated environments
+      if (authStoreModule) {
+        authStoreModule.useAuthStore.getState().setTokens(body.data);
+      } else {
+        localStorage.setItem('accessToken', body.data.accessToken);
+        localStorage.setItem('refreshToken', body.data.refreshToken);
+        localStorage.setItem('expiresTime', String(body.data.expiresTime));
       }
       const okResult: RefreshResult = { status: 'ok', token: body.data.accessToken };
       resolveRefreshWaiters(okResult);

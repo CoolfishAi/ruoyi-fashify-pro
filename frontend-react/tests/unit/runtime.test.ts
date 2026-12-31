@@ -530,6 +530,84 @@ describe('Task 2 runtime: feedback, format, stores, and request client', () => {
     expect(navigateSpy).not.toHaveBeenCalled();
   });
 
+  it('request.ts aborts stale refresh if logout runs in the microtask during auth store import', async () => {
+    vi.resetModules();
+    const feedback = createMockFeedback();
+    const { registerFeedback, resetToastDedup } = await import('@/utils/feedback');
+    registerFeedback(feedback as never);
+    resetToastDedup();
+
+    const navigateSpy = vi.fn();
+    const { registerNavigator } = await import('@/router/navigation');
+    registerNavigator(navigateSpy);
+
+    const { useAuthStore } = await import('@/store/auth');
+    const { orvalMutator } = await import('@/utils/request');
+
+    useAuthStore.getState().setTokens({
+      accessToken: 'tok-before-race',
+      refreshToken: 'rt-before-race',
+      expiresTime: 1000,
+    });
+
+    const raceDeferred = createDeferred<{
+      data: {
+        code: number;
+        data: { accessToken: string; refreshToken: string; expiresTime: number };
+        msg: string;
+      };
+    }>();
+    const refreshSpy = vi.spyOn(axios, 'post').mockReturnValueOnce(raceDeferred.promise as never);
+
+    const req = orvalMutator(
+      { url: '/admin-api/system/user/page', method: 'GET' },
+      {
+        adapter: async (config: InternalAxiosRequestConfig) => {
+          throw new AxiosError('Unauthorized', 'ERR_BAD_REQUEST', config, undefined, {
+            status: 401,
+            statusText: 'Unauthorized',
+            headers: {},
+            config,
+            data: { code: 401, data: null, msg: 'expired' },
+          });
+        },
+      }
+    );
+
+    await vi.waitFor(() => expect(refreshSpy).toHaveBeenCalledTimes(1));
+
+    // Resolve refresh first, then clear session on the next microtask while await import('@/store/auth') is pending
+    raceDeferred.resolve({
+      data: {
+        code: 0,
+        data: { accessToken: 'zombie-tok', refreshToken: 'zombie-rt', expiresTime: 999999 },
+        msg: '',
+      },
+    });
+    await Promise.resolve();
+    useAuthStore.getState().clearLocalState();
+
+    await expect(req).rejects.toThrow();
+    expect(localStorage.getItem('accessToken')).toBeNull();
+    expect(localStorage.getItem('refreshToken')).toBeNull();
+    expect(useAuthStore.getState().accessToken).toBe('');
+    expect(useAuthStore.getState().refreshToken).toBe('');
+    expect(feedback.message.error).not.toHaveBeenCalled();
+    expect(navigateSpy).not.toHaveBeenCalled();
+
+    // Verify logout calls postAdminApiSystemAuthLogout through unwrapApi and clears local state even on null data
+    useAuthStore.getState().setTokens({
+      accessToken: 'tok-logout',
+      refreshToken: 'rt-logout',
+      expiresTime: 2000,
+    });
+    apiMocks.postAdminApiSystemAuthLogout.mockResolvedValueOnce({ data: null });
+    await useAuthStore.getState().logout();
+    expect(apiMocks.postAdminApiSystemAuthLogout).toHaveBeenCalledWith({ refreshToken: 'rt-logout' });
+    expect(localStorage.getItem('accessToken')).toBeNull();
+    expect(useAuthStore.getState().accessToken).toBe('');
+  });
+
   it('useDictStore deduplicates inflight loadDict calls and invalidates cleanly', async () => {
     vi.resetModules();
     const deferred = createDeferred<{
