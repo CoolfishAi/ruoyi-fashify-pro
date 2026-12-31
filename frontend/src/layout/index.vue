@@ -1,8 +1,43 @@
 <template>
-  <el-container class="h-screen w-screen overflow-hidden">
-    <el-aside width="220px" class="bg-slate-900 text-white flex flex-col">
-      <div class="h-14 flex items-center justify-center font-bold text-lg border-b border-slate-800">
-        RuoYi-Fastify-Pro
+  <el-container class="h-screen w-screen overflow-hidden bg-slate-50 dark:bg-slate-950">
+    <!-- Desktop Sidebar -->
+    <el-aside
+      v-if="!appStore.isMobile"
+      :width="appStore.collapsed ? '64px' : '220px'"
+      class="bg-slate-900 text-white flex flex-col transition-all duration-200 border-r border-slate-800 shrink-0"
+    >
+      <div
+        class="h-14 flex items-center justify-center gap-2 font-bold text-base border-b border-slate-800 cursor-pointer px-3"
+        @click="router.push('/dashboard')"
+      >
+        <el-icon :size="20" class="text-sky-400"><Platform /></el-icon>
+        <span v-if="!appStore.collapsed" class="truncate">RuoYi-Fastify</span>
+      </div>
+      <el-menu
+        :default-active="route.path"
+        :collapse="appStore.collapsed"
+        :collapse-transition="false"
+        router
+        background-color="#0f172a"
+        text-color="#cbd5e1"
+        active-text-color="#38bdf8"
+        class="border-r-0 flex-1 overflow-y-auto"
+      >
+        <SidebarItem v-for="item in sidebarMenus" :key="item.id" :item="item" />
+      </el-menu>
+    </el-aside>
+
+    <!-- Mobile Drawer Sidebar -->
+    <el-drawer
+      v-else
+      v-model="appStore.mobileDrawerOpen"
+      direction="ltr"
+      :with-header="false"
+      size="230px"
+      body-class="!p-0 bg-slate-900"
+    >
+      <div class="h-14 flex items-center justify-center font-bold text-white border-b border-slate-800">
+        RuoYi-Fastify
       </div>
       <el-menu
         :default-active="route.path"
@@ -10,76 +45,156 @@
         background-color="#0f172a"
         text-color="#cbd5e1"
         active-text-color="#38bdf8"
-        class="border-r-0 flex-1 overflow-y-auto"
+        class="border-r-0"
+        @select="appStore.mobileDrawerOpen = false"
       >
-        <SidebarItem v-for="item in navMenus" :key="item.id" :item="item" />
+        <SidebarItem v-for="item in sidebarMenus" :key="item.id" :item="item" />
       </el-menu>
-    </el-aside>
+    </el-drawer>
 
-    <el-container>
-      <el-header class="bg-white border-b flex items-center justify-between px-6">
-        <span class="font-medium text-slate-700">{{ route.meta.title || '控制台' }}</span>
-        <div class="flex items-center gap-4">
+    <el-container class="min-w-0 flex-col">
+      <el-header class="h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between px-4 shrink-0">
+        <div class="flex items-center gap-3 min-w-0">
+          <el-button circle text aria-label="切换侧边栏" @click="appStore.toggleSidebar">
+            <el-icon :size="18">
+              <Expand v-if="appStore.collapsed" />
+              <Fold v-else />
+            </el-icon>
+          </el-button>
+
+          <el-breadcrumb separator="/" class="hidden sm:flex">
+            <el-breadcrumb-item :to="{ path: '/dashboard' }">首页</el-breadcrumb-item>
+            <el-breadcrumb-item v-if="route.path !== '/dashboard'">
+              {{ route.meta.title || '页面' }}
+            </el-breadcrumb-item>
+          </el-breadcrumb>
+        </div>
+
+        <div class="flex items-center gap-1.5 sm:gap-2">
+          <el-button
+            size="small"
+            class="hidden md:inline-flex"
+            aria-label="全局菜单搜索"
+            @click="appStore.commandOpen = true"
+          >
+            <el-icon class="mr-1"><Search /></el-icon>
+            <span>搜索菜单</span>
+            <kbd class="ml-2 text-[10px] px-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">Ctrl+K</kbd>
+          </el-button>
+
+          <el-tooltip content="切换暗色模式" placement="bottom">
+            <el-button circle text aria-label="切换暗色模式" @click="appStore.dark = !appStore.dark">
+              <el-icon :size="17">
+                <Sunny v-if="appStore.dark" />
+                <Moon v-else />
+              </el-icon>
+            </el-button>
+          </el-tooltip>
+
+          <el-tooltip content="全屏切换" placement="bottom">
+            <el-button circle text aria-label="全屏切换" @click="toggleFullscreen">
+              <el-icon :size="17"><FullScreen /></el-icon>
+            </el-button>
+          </el-tooltip>
+
           <NotifyBell />
-          <span class="text-sm text-slate-500">{{ username }}</span>
-          <el-button type="danger" link @click="handleLogout">退出登录</el-button>
+
+          <el-tooltip content="界面设置" placement="bottom">
+            <el-button circle text aria-label="界面设置" @click="appStore.settingsOpen = true">
+              <el-icon :size="17"><Setting /></el-icon>
+            </el-button>
+          </el-tooltip>
+
+          <el-dropdown trigger="click" @command="handleUserCommand">
+            <div class="flex items-center gap-2 cursor-pointer pl-1">
+              <el-avatar :size="28" :src="authStore.user?.avatar || undefined">
+                {{ authStore.displayName.slice(0, 1).toUpperCase() }}
+              </el-avatar>
+              <span class="text-sm text-slate-700 dark:text-slate-200 hidden sm:inline">{{ authStore.displayName }}</span>
+            </div>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="profile">个人中心</el-dropdown-item>
+                <el-dropdown-item divided command="logout">退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
       </el-header>
 
-      <el-main class="bg-slate-50 p-6 overflow-auto">
-        <router-view />
+      <TagsView v-if="appStore.showTagsView" />
+
+      <el-main class="bg-slate-50 dark:bg-slate-950 p-4 sm:p-5 overflow-auto flex-1">
+        <router-view v-slot="{ Component, route: currentRoute }">
+          <keep-alive :include="tagsViewStore.cachedViews">
+            <component :is="Component" :key="`${currentRoute.fullPath}-${tagsViewStore.refreshCounter}`" />
+          </keep-alive>
+        </router-view>
       </el-main>
     </el-container>
+
+    <SettingsDrawer />
+    <CommandPalette />
   </el-container>
 </template>
 
 <script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import request from '@/utils/request';
-import type { MenuNode } from '@/store/modules/permission';
-import SidebarItem from './components/SidebarItem.vue';
+import CommandPalette from '@/components/CommandPalette.vue';
+import { resetDynamicRoutes } from '@/router';
+import { useAppStore } from '@/store/modules/app';
+import { useAuthStore } from '@/store/modules/auth';
+import { useNotifyStore } from '@/store/modules/notify';
+import { usePermissionStore, type MenuNode } from '@/store/modules/permission';
+import { useTagsViewStore } from '@/store/modules/tagsView';
 import NotifyBell from './components/NotifyBell.vue';
+import SettingsDrawer from './components/SettingsDrawer.vue';
+import SidebarItem from './components/SidebarItem.vue';
+import TagsView from './components/TagsView.vue';
 
 const route = useRoute();
 const router = useRouter();
-const username = localStorage.getItem('username') || 'admin';
+const appStore = useAppStore();
+const authStore = useAuthStore();
+const permissionStore = usePermissionStore();
+const tagsViewStore = useTagsViewStore();
+const notifyStore = useNotifyStore();
 
-const navMenus: MenuNode[] = [
-  { id: 0, name: '首页大盘', path: '/dashboard', type: 2 },
-  {
-    id: 100,
-    name: '系统管理',
-    path: '/system',
-    type: 1,
-    children: [
-      { id: 101, name: '用户管理', path: '/system/user', type: 2 },
-      { id: 102, name: '角色管理', path: '/system/role', type: 2 },
-      { id: 103, name: '菜单管理', path: '/system/menu', type: 2 },
-      { id: 104, name: '部门管理', path: '/system/dept', type: 2 },
-      { id: 105, name: '字典管理', path: '/system/dict', type: 2 },
-      { id: 106, name: '租户管理', path: '/system/tenant', type: 2 },
-    ],
-  },
-  {
-    id: 200,
-    name: '基础设施',
-    path: '/infra',
-    type: 1,
-    children: [
-      { id: 201, name: '参数配置', path: '/infra/config', type: 2 },
-      { id: 202, name: '操作日志', path: '/infra/log', type: 2 },
-      { id: 203, name: '系统监控', path: '/infra/monitor', type: 2 },
-    ],
-  },
-];
+const sidebarMenus = computed<MenuNode[]>(() => [
+  { id: 0, name: '首页大盘', path: '/dashboard', type: 2, icon: 'Odometer', visible: true },
+  ...permissionStore.menus,
+]);
 
-async function handleLogout() {
-  try {
-    await request.post('/system/auth/logout');
-  } finally {
-    localStorage.removeItem('accessToken');
-    localStorage.removeItem('username');
-    void router.push('/login');
+function toggleFullscreen() {
+  if (!document.fullscreenElement) {
+    void document.documentElement.requestFullscreen?.();
+  } else {
+    void document.exitFullscreen?.();
   }
 }
+
+async function handleUserCommand(cmd: string) {
+  if (cmd === 'profile') {
+    await router.push('/user/profile');
+    return;
+  }
+  if (cmd === 'logout') {
+    await authStore.logout();
+    permissionStore.reset();
+    tagsViewStore.reset();
+    notifyStore.reset();
+    resetDynamicRoutes();
+    await router.replace('/login');
+  }
+}
+
+onMounted(() => {
+  appStore.syncViewport();
+  window.addEventListener('resize', appStore.syncViewport);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', appStore.syncViewport);
+});
 </script>

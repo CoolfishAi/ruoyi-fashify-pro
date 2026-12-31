@@ -1,0 +1,137 @@
+# RuoYi-Fastify-Pro Architecture Reference
+
+Living reference for cross-cutting runtime contracts. Verify counts and registries with `pnpm check:repo`.
+
+## 1. Repository and module registry
+
+The repository holds two standalone pnpm packages (`backend/` and `frontend/`). Backend modules follow a flat `backend/src/modules/<domain>/<module>/{schema,routes}.ts` layout and register in `APP_MODULES` inside `backend/src/framework/module-loader.ts`.
+
+| Domain | Module | Route prefix | Schema file |
+| --- | --- | --- | --- |
+| system | `system.auth` | `/admin-api/system/auth` | None (uses user, role, menu, tenant, log) |
+| system | `system.user` | `/admin-api/system/user` | `backend/src/modules/system/user/schema.ts` |
+| system | `system.role` | `/admin-api/system/role` | `backend/src/modules/system/role/schema.ts` |
+| system | `system.menu` | `/admin-api/system/menu` | `backend/src/modules/system/menu/schema.ts` |
+| system | `system.dept` | `/admin-api/system/dept` | `backend/src/modules/system/dept/schema.ts` |
+| system | `system.post` | `/admin-api/system/post` | `backend/src/modules/system/post/schema.ts` |
+| system | `system.dict` | `/admin-api/system/dict` | `backend/src/modules/system/dict/schema.ts` |
+| system | `system.tenant` | `/admin-api/system/tenant` | `backend/src/modules/system/tenant/schema.ts` |
+| system | `system.notice` | `/admin-api/system/notice` | `backend/src/modules/system/notice/schema.ts` |
+| system | `system.notify` | `/admin-api/system/notify` | `backend/src/modules/system/notify/schema.ts` |
+| system | `system.online` | `/admin-api/system/online` | None (reads Redis `ruoyi:session:*`) |
+| infra | `infra.config` | `/admin-api/infra/config` | `backend/src/modules/infra/config/schema.ts` |
+| infra | `infra.log` | `/admin-api/infra/log` | `backend/src/modules/infra/log/schema.ts` |
+| infra | `infra.file` | `/admin-api/infra/file` | `backend/src/modules/infra/file/schema.ts` |
+| infra | `infra.job` | `/admin-api/infra/job` | `backend/src/modules/infra/job/schema.ts` |
+| infra | `infra.monitor` | `/admin-api/infra/monitor` | None |
+| infra | `infra.codegen` | `/admin-api/infra/codegen` | None (reads `information_schema`) |
+
+## 2. Backend request lifecycle
+
+Defined in `backend/src/app.ts`, `backend/src/framework/security/auth.ts`, `backend/src/framework/audit/operate-log-hook.ts`, and `backend/src/framework/response/error-handler.ts`.
+
+1. Fastify plugins execute in order: `helmet`, `cors`, `multipart` (20 MB, 5 files), Redis-backed `rateLimit`, `@fastify/jwt` default access secret, `@fastify/jwt` `refresh` namespace, `fastify-metrics` (`/metrics`, optional `METRICS_TOKEN` Bearer guard), and Swagger (`/docs`, enabled when `ENABLE_DOCS=true` or non-production).
+2. `onRequest` initializes `requestContext` (`AsyncLocalStorage`) with `requestId` and `tenantId` parsed from header `tenant-id` (fallback `1`), and records `requestStartTime` for audit timing.
+3. Route `preHandler` runs `authenticate`, `requirePermission(code)`, or `requirePlatformAdmin()`:
+   - Verifies JWT access token and checks `tokenType === 'access'` and non-empty `jti`.
+   - Rejects blacklisted `jti` via Redis `ruoyi:blacklist:<jti>`.
+   - Loads `AuthUserContext` from Redis cache (`ruoyi:perm:<tenantId>:<userId>`, TTL 300s) or PostgreSQL (verifies active non-expired tenant, active user, tenant package menu ceiling, active roles, and active menus).
+   - Overwrites `requestContext` store with verified `tenantId`, `userId`, `username`, `deptId`, and `isPlatformAdmin`, neutralizing forged `tenant-id` headers on authenticated routes.
+4. `fastify-type-provider-zod` validates `params`, `querystring`, and `body`, runs the handler, and serializes responses against declared `okSchema` or `pageSchema`.
+5. `onResponse` in `registerOperateLogHook` persists mutating `/admin-api/*` requests (`POST`, `PUT`, `PATCH`, `DELETE`, excluding login and refresh) into `infra_operate_log`, redacting `password`, `oldPassword`, `newPassword`, `refreshToken`, `accessToken`, and `secret`. Persistence failures log a warning without breaking the response.
+6. Thrown errors go to `globalErrorHandler`.
+
+## 3. Database table matrix (20 tables)
+
+All 13 schema files are re-exported in `backend/src/framework/database/schema.ts`. Base column sets live in `backend/src/framework/database/base-columns.ts`.
+
+### Tenant-scoped tables (12 tables, `tenantColumns`, query via `tenantWhere()`)
+
+| Table | Schema file | Delete mode | Unique constraints |
+| --- | --- | --- | --- |
+| `sys_dept` | `modules/system/dept/schema.ts` | Soft (`softDeleteValues`) | None |
+| `sys_post` | `modules/system/post/schema.ts` | Soft | `uq_sys_post_tenant_code (tenant_id, code)` |
+| `sys_user_post` | `modules/system/post/schema.ts` | Physical (join table) | `uq_sys_user_post (tenant_id, user_id, post_id)` |
+| `sys_role` | `modules/system/role/schema.ts` | Soft | `uq_sys_role_tenant_code (tenant_id, code)` |
+| `sys_role_menu` | `modules/system/role/schema.ts` | Physical (join table) | `uq_sys_role_menu (tenant_id, role_id, menu_id)` |
+| `sys_user` | `modules/system/user/schema.ts` | Soft | `uq_sys_user_tenant_username (tenant_id, username)` |
+| `sys_user_role` | `modules/system/user/schema.ts` | Physical (join table) | `uq_sys_user_role (tenant_id, user_id, role_id)` |
+| `sys_notice` | `modules/system/notice/schema.ts` | Soft | None |
+| `sys_notify_message` | `modules/system/notify/schema.ts` | Soft | None |
+| `infra_file` | `modules/infra/file/schema.ts` | Soft | None |
+| `infra_operate_log` | `modules/infra/log/schema.ts` | Retention cleanup | None |
+| `infra_login_log` | `modules/infra/log/schema.ts` | Append-only | None |
+
+### Platform and global tables (8 tables, `baseColumns`, query via `notDeletedWhere()`)
+
+| Table | Schema file | Mutation guard | Unique constraints |
+| --- | --- | --- | --- |
+| `sys_tenant_package` | `modules/system/tenant/schema.ts` | `requirePlatformAdmin()` | None |
+| `sys_tenant` | `modules/system/tenant/schema.ts` | `requirePlatformAdmin()` | None |
+| `sys_menu` | `modules/system/menu/schema.ts` | `requirePlatformAdmin()` | None |
+| `sys_dict_type` | `modules/system/dict/schema.ts` | `requirePermission('system:dict:*')` | `unique(type)` |
+| `sys_dict_data` | `modules/system/dict/schema.ts` | `requirePermission('system:dict:*')` | None |
+| `infra_config` | `modules/infra/config/schema.ts` | `requirePlatformAdmin()` | `unique(key)` |
+| `infra_job` | `modules/infra/job/schema.ts` | `requirePlatformAdmin()` | `uq_infra_job_name (name)` |
+| `infra_job_log` | `modules/infra/job/schema.ts` | Written by `jobScheduler` | None |
+
+All unique indexes above are full indexes without `WHERE deleted = false`. Soft-deleted rows still reserve unique values.
+
+## 4. Five-level data scope flow
+
+Implemented in `backend/src/framework/security/data-scope.ts` using `DATA_SCOPE` constants in `backend/src/framework/security/constants.ts`.
+
+| Code | Constant | Scope rule |
+| --- | --- | --- |
+| `1` | `DATA_SCOPE.ALL` | All rows within current tenant (short-circuits union) |
+| `2` | `DATA_SCOPE.CUSTOM` | Rows whose `deptId` is in `role.dataScopeDeptIds` |
+| `3` | `DATA_SCOPE.DEPT` | Rows whose `deptId` equals `authUser.deptId` |
+| `4` | `DATA_SCOPE.DEPT_AND_CHILD` | Rows in `authUser.deptId` and all active descendant depts in the same tenant |
+| `5` | `DATA_SCOPE.SELF` | Rows owned by `authUser.userId` |
+
+Evaluation rules:
+
+- Platform admins (`tenantId === 1 && roles.includes('super_admin')`) always resolve to `{ kind: 'all' }`.
+- Users with zero active roles fall back to `SELF` only.
+- Users with multiple roles receive the union of all allowed department IDs and optional `includeSelfUserId`.
+- `buildDataScopeSql(scope, deptColumn, userColumn)` returns `undefined` for `all`, an `OR` clause for filtered scopes, or `1 = 0` when no branch matches.
+
+## 5. Redis keyspace and cache invalidation matrix
+
+All keys live in `redisKeys` inside `backend/src/framework/security/constants.ts`.
+
+| Key or pattern | Purpose | TTL | Invalidation trigger |
+| --- | --- | --- | --- |
+| `ruoyi:session:<jti>` | Active online session payload | Access JWT TTL | Logout or force-logout (`revokeAccessSession`) |
+| `ruoyi:blacklist:<jti>` | Revoked access token guard | Remaining access TTL (min 60s) | Logout or force-logout |
+| `ruoyi:refresh:<jti>` | Single-use refresh token metadata | Refresh JWT TTL | Consumed on refresh (`consumeRefreshToken`) |
+| `ruoyi:perm:<tenantId>:<userId>` | Serialized `AuthUserContext` | 300s | User profile/status/role/delete: `invalidateUserPermCache` |
+| `ruoyi:perm:<tenantId>:*` | Tenant-wide permission caches | 300s | Role update/menu/data-scope/delete or tenant update/delete: `invalidateByPattern` |
+| `ruoyi:perm:*` | All permission caches | 300s | Menu create/update/delete or tenant package update: `invalidateByPattern` |
+| `ruoyi:dict:<dictType>` | Cached dict data list | 600s | Dict type or dict data mutation: `redis.del(dictCache(type))` or pattern clear |
+| `ruoyi:login_fail:<tenantId>:<username>` | Consecutive password failure counter | 900s (locks at 5) | Successful login (`clearLoginFailure`) |
+| `ruoyi:captcha:<id>` | Math SVG captcha answer | 120s | Deleted immediately on verification |
+| `ruoyi:sse_ticket:<ticket>` | One-time SSE handshake identity | 30s | Deleted immediately on `GET /sse` handshake |
+| `ruoyi:job_lock:<jobId>` | Distributed cron execution lock (`NX`) | 55s | Expires automatically |
+| `ruoyi:channel:notify` | Redis Pub/Sub broadcast channel for multi-instance SSE | N/A | Published on `sseManager.publish` |
+
+## 6. Error and response contract
+
+- Success envelope: `{ code: 0, data, msg: 'ok' }`, page payload `{ list, total }`.
+- `BizError(code, msg, statusCode = 200)` defaults to HTTP `200` with non-zero `code`. Explicit HTTP status codes (`401`, `403`, `404`) are passed as the third argument when transport semantics require them.
+- Reserved authentication business codes in `backend/src/modules/system/auth/routes.ts`:
+  - `1002000000` invalid username or password
+  - `1002000001` tenant not found
+  - `1002000002` tenant disabled
+  - `1002000003` tenant expired
+  - `1002000004` login locked after repeated failures
+  - `1002000005` missing or invalid captcha
+  - `1002000006` user account disabled
+- `globalErrorHandler` translates Zod validation errors to HTTP `400`, PostgreSQL `23505` (unique conflict) to HTTP `409`, PostgreSQL `23503` (foreign key) and `22P02` (invalid syntax) to HTTP `400`, and rate limit rejections to HTTP `429`.
+
+## 7. Frontend runtime architecture
+
+- **Transport (`frontend/src/utils/request.ts`).** Default export `http` wraps a shared Axios client with base URL `VITE_API_BASE_URL || '/admin-api'`. Request interceptor injects `Authorization` and `tenant-id`. Response interceptor unwraps `code === 0`, deduplicates error toasts within 1.5s, queues concurrent `401` requests behind one `POST /system/auth/refresh-token` call, and redirects to `/login` when refresh fails.
+- **Dynamic routing (`frontend/src/router/guard.ts` and `frontend/src/router/index.ts`).** On first authenticated navigation, the guard calls `usePermissionStore().fetchPermissionInfo()` and registers every leaf menu (`type === 2`) via `registerDynamicRoutes()`, resolving `menu.component` through `import.meta.glob('../views/**/*.vue')`, then appends the catch-all 404 route last.
+- **Permissions (`frontend/src/directives/permission.ts`).** Global `v-hasPermi` and `v-hasRole` directives remove DOM nodes when `permissionStore.hasPermission` or `hasRole` fails.
+- **Realtime notifications (`frontend/src/store/modules/notify.ts`).** `connectSse()` calls `POST /system/notify/sse-ticket` and connects `EventSource` to `/admin-api/system/notify/sse?ticket=<ticket>` with exponential backoff reconnect up to 30s.

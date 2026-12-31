@@ -1,37 +1,68 @@
 import { defineStore } from 'pinia';
-import request from '@/utils/request';
+import { ref } from 'vue';
+import { useAuthStore, type AuthUserProfile } from '@/store/modules/auth';
+import http from '@/utils/request';
 
 export interface MenuNode {
   id: number;
+  parentId?: number;
   name: string;
-  path: string;
-  icon?: string;
+  permission?: string;
   type: number;
+  sort?: number;
+  path: string;
+  component?: string;
+  icon?: string;
+  visible?: boolean;
+  keepAlive?: boolean;
+  status?: number;
   children?: MenuNode[];
 }
 
-export const usePermissionStore = defineStore('permission', {
-  state: () => ({
-    roles: [] as string[],
-    permissions: [] as string[],
-    menus: [] as MenuNode[],
-    loaded: false,
-  }),
-  actions: {
-    async fetchPermissionInfo() {
-      const data = await request.get<any, { roles: string[]; permissions: string[]; menus: MenuNode[] }>(
-        '/system/auth/get-permission-info'
-      );
-      this.roles = data.roles || [];
-      this.permissions = data.permissions || [];
-      this.menus = data.menus || [];
-      this.loaded = true;
-    },
-    reset() {
-      this.roles = [];
-      this.permissions = [];
-      this.menus = [];
-      this.loaded = false;
-    },
-  },
+interface PermissionInfoResponse {
+  user: AuthUserProfile;
+  roles: string[];
+  permissions: string[];
+  menus: MenuNode[];
+}
+
+export const usePermissionStore = defineStore('permission', () => {
+  const roles = ref<string[]>([]);
+  const permissions = ref<string[]>([]);
+  const menus = ref<MenuNode[]>([]);
+  const loaded = ref(false);
+
+  async function fetchPermissionInfo() {
+    const authStore = useAuthStore();
+    const res = await http.get<PermissionInfoResponse>('/system/auth/get-permission-info');
+    authStore.setUser(res.user);
+    roles.value = res.roles;
+    permissions.value = res.permissions;
+    menus.value = res.menus;
+    loaded.value = true;
+    return res;
+  }
+
+  function hasPermission(required: string | string[]): boolean {
+    if (!required || (Array.isArray(required) && required.length === 0)) return true;
+    if (permissions.value.includes('*:*:*') || roles.value.includes('super_admin')) return true;
+    const list = Array.isArray(required) ? required : [required];
+    return list.some((perm) => permissions.value.includes(perm));
+  }
+
+  function hasRole(required: string | string[]): boolean {
+    if (!required || (Array.isArray(required) && required.length === 0)) return true;
+    if (roles.value.includes('super_admin')) return true;
+    const list = Array.isArray(required) ? required : [required];
+    return list.some((role) => roles.value.includes(role));
+  }
+
+  function reset() {
+    roles.value = [];
+    permissions.value = [];
+    menus.value = [];
+    loaded.value = false;
+  }
+
+  return { roles, permissions, menus, loaded, fetchPermissionInfo, hasPermission, hasRole, reset };
 });

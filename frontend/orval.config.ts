@@ -2,7 +2,7 @@ import { defineConfig } from 'orval';
 
 export default defineConfig({
   ruoyiApi: {
-    input: 'http://127.0.0.1:3000/docs/json',
+    input: process.env.ORVAL_INPUT || 'http://127.0.0.1:3000/docs/json',
     output: {
       mode: 'tags-split',
       target: 'src/api/generated',
@@ -11,7 +11,7 @@ export default defineConfig({
       override: {
         mutator: {
           path: 'src/utils/request.ts',
-          name: 'request',
+          name: 'orvalMutator',
         },
       },
     },

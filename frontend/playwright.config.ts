@@ -22,8 +22,22 @@ export default defineConfig({
       },
   projects: [
     {
+      name: 'setup',
+      testMatch: /global\.setup\.ts/,
+    },
+    {
       name: 'chromium',
+      use: {
+        ...devices['Desktop Chrome'],
+        storageState: 'tests/e2e/.auth/admin.json',
+      },
+      dependencies: ['setup'],
+      testIgnore: /login\.spec\.ts/,
+    },
+    {
+      name: 'auth-flow',
       use: { ...devices['Desktop Chrome'] },
+      testMatch: /login\.spec\.ts/,
     },
   ],
 });

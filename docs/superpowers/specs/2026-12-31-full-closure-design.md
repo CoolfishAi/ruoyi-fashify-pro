@@ -1,3 +1,8 @@
+> [!WARNING]
+> **历史设计草案（已归档，非现行契约）**
+> 本文档记录了早期阶段的构想，已与当前代码发生显著分叉，包括但不限于：数据库已演进为 20 张表而非 12 张；Redis key 统一为 `ruoyi:*` 命名空间；仓储与鉴权收口在 `backend/src/framework/database/tenant-repository.ts` 与 `backend/src/framework/security/`；路由统一注册在 `backend/src/framework/module-loader.ts`；SSE 已改为 `POST /sse-ticket` 加 `GET /sse?ticket=` 一次性凭证模式；旧 `apply-batch-*.mjs` 与 `cd.yml` 已清理。
+> 现行规则与架构以根目录 `AGENTS.md` 和 `docs/architecture.md` 为准。
+
 # RuoYi-Fastify-Pro 全功能闭环与交付设计稿
 
 ## 1. 目标与背景

@@ -1,77 +1,146 @@
 <template>
-  <el-card shadow="never">
-    <div class="flex items-center justify-between mb-4">
-      <span class="font-medium text-slate-700">角色列表</span>
-      <div class="flex gap-2">
-        <el-button @click="fetchList">刷新</el-button>
-        <el-button type="primary" @click="openDialog()">新增角色</el-button>
+  <div class="bg-white dark:bg-slate-900 rounded-xl p-5 shadow-sm border border-slate-200/70 dark:border-slate-800">
+    <div v-show="showSearch" class="flex flex-wrap items-center gap-2 mb-4">
+      <el-input v-model="query.name" placeholder="角色名称" clearable style="width: 180px" @keyup.enter="handleSearch" />
+      <el-input v-model="query.code" placeholder="角色编码" clearable style="width: 180px" @keyup.enter="handleSearch" />
+      <div style="width: 130px">
+        <DictSelect v-model="query.status" type="sys_common_status" placeholder="状态" />
       </div>
+      <el-button type="primary" @click="handleSearch">查询</el-button>
+      <el-button @click="handleReset">重置</el-button>
     </div>
 
-    <el-table :data="list" v-loading="loading" border stripe>
-      <el-table-column prop="id" label="ID" width="80" />
-      <el-table-column prop="name" label="角色名称" />
-      <el-table-column prop="code" label="角色标识" />
-      <el-table-column prop="sort" label="排序" width="90" />
-      <el-table-column label="状态" width="100">
+    <TableToolbar v-model:show-search="showSearch" show-search-toggle @refresh="fetchList">
+      <el-button v-hasPermi="'system:role:create'" type="primary" @click="openCreate">新增角色</el-button>
+    </TableToolbar>
+
+    <el-table v-loading="loading" :data="list" border stripe>
+      <el-table-column prop="id" label="ID" width="75" />
+      <el-table-column prop="name" label="角色名称" width="150" />
+      <el-table-column prop="code" label="角色编码" width="150" />
+      <el-table-column label="数据权限" width="130">
         <template #default="{ row }">
-          <el-tag :type="row.status === 0 ? 'success' : 'danger'">
-            {{ row.status === 0 ? '正常' : '停用' }}
-          </el-tag>
+          <DictTag type="sys_data_scope" :value="row.dataScope" />
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="160" fixed="right">
+      <el-table-column prop="sort" label="排序" width="80" />
+      <el-table-column label="状态" width="90">
         <template #default="{ row }">
-          <el-button type="primary" link @click="openDialog(row)">编辑</el-button>
+          <DictTag type="sys_common_status" :value="row.status" />
+        </template>
+      </el-table-column>
+      <el-table-column prop="remark" label="备注" show-overflow-tooltip />
+      <el-table-column label="操作" width="260" fixed="right">
+        <template #default="{ row }">
+          <el-button v-hasPermi="'system:role:update'" type="primary" link @click="openEdit(row)">编辑</el-button>
+          <el-button v-hasPermi="'system:role:update'" type="success" link @click="openAssignMenu(row)">菜单权限</el-button>
+          <el-button v-hasPermi="'system:role:update'" type="warning" link @click="openDataScope(row)">数据权限</el-button>
           <el-popconfirm title="确认删除该角色？" @confirm="handleDelete(row.id)">
             <template #reference>
-              <el-button type="danger" link :disabled="row.code === 'super_admin'">删除</el-button>
+              <el-button v-hasPermi="'system:role:delete'" type="danger" link :disabled="row.code === 'super_admin'">
+                删除
+              </el-button>
             </template>
           </el-popconfirm>
         </template>
       </el-table-column>
     </el-table>
 
-    <div class="flex justify-end mt-4">
-      <el-pagination
-        v-model:current-page="query.pageNo"
-        v-model:page-size="query.pageSize"
-        :total="total"
-        layout="total, prev, pager, next"
-        @current-change="fetchList"
-      />
-    </div>
+    <ProPagination v-model:page="query.pageNo" v-model:limit="query.pageSize" :total="total" @change="fetchList" />
 
-    <el-dialog v-model="dialogVisible" :title="form.id ? '编辑角色' : '新增角色'" width="440px">
-      <el-form :model="form" label-width="80px">
-        <el-form-item label="角色名称">
-          <el-input v-model="form.name" placeholder="如：运营人员" />
+    <!-- Role CRUD Dialog -->
+    <el-dialog v-model="dialogOpen" :title="form.id ? '编辑角色' : '新增角色'" width="480px" @closed="resetForm">
+      <el-form ref="formRef" :model="form" :rules="formRules" label-width="85px">
+        <el-form-item label="角色名称" prop="name">
+          <el-input v-model="form.name" />
         </el-form-item>
-        <el-form-item label="角色标识">
-          <el-input v-model="form.code" placeholder="如：operator" />
+        <el-form-item label="角色编码" prop="code">
+          <el-input v-model="form.code" :disabled="form.code === 'super_admin'" />
         </el-form-item>
-        <el-form-item label="排序">
+        <el-form-item label="排序" prop="sort">
           <el-input-number v-model="form.sort" :min="0" />
         </el-form-item>
-        <el-form-item label="状态">
+        <el-form-item label="状态" prop="status">
           <el-radio-group v-model="form.status">
             <el-radio :value="0">正常</el-radio>
             <el-radio :value="1">停用</el-radio>
           </el-radio-group>
         </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="form.remark" type="textarea" :rows="2" />
+        </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="handleSubmit">确定</el-button>
+        <el-button @click="dialogOpen = false">取消</el-button>
+        <el-button type="primary" :loading="submitting" @click="handleSubmit">保存</el-button>
       </template>
     </el-dialog>
-  </el-card>
+
+    <!-- Assign Menu Tree Dialog -->
+    <el-dialog v-model="menuDialogOpen" title="分配菜单权限" width="520px">
+      <div class="mb-3 flex items-center justify-between">
+        <span class="text-sm text-slate-500">角色：{{ activeRoleName }}</span>
+        <el-checkbox v-model="menuCheckStrictly">父子独立勾选</el-checkbox>
+      </div>
+      <div class="border dark:border-slate-700 rounded p-3 max-h-80 overflow-y-auto">
+        <el-tree
+          ref="menuTreeRef"
+          :data="menuTree"
+          :props="{ label: 'name', children: 'children' }"
+          node-key="id"
+          show-checkbox
+          default-expand-all
+          :check-strictly="menuCheckStrictly"
+        />
+      </div>
+      <template #footer>
+        <el-button @click="menuDialogOpen = false">取消</el-button>
+        <el-button type="primary" :loading="submitting" @click="saveAssignMenu">保存权限</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- Assign Data Scope Dialog -->
+    <el-dialog v-model="scopeDialogOpen" title="配置数据权限" width="500px">
+      <el-form label-width="90px">
+        <el-form-item label="角色名称">
+          <el-input :model-value="activeRoleName" disabled />
+        </el-form-item>
+        <el-form-item label="权限范围">
+          <DictSelect v-model="scopeForm.dataScope" type="sys_data_scope" :clearable="false" />
+        </el-form-item>
+        <el-form-item v-if="scopeForm.dataScope === 2" label="自定义部门">
+          <div class="w-full border dark:border-slate-700 rounded p-2 max-h-60 overflow-y-auto">
+            <el-tree
+              ref="deptTreeRef"
+              :data="deptTree"
+              :props="{ label: 'name', children: 'children' }"
+              node-key="id"
+              show-checkbox
+              default-expand-all
+              check-strictly
+            />
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="scopeDialogOpen = false">取消</el-button>
+        <el-button type="primary" :loading="submitting" @click="saveDataScope">保存范围</el-button>
+      </template>
+    </el-dialog>
+  </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue';
-import { ElMessage } from 'element-plus';
-import request from '@/utils/request';
+import { nextTick, onMounted, reactive, ref } from 'vue';
+import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import DictSelect from '@/components/DictSelect.vue';
+import DictTag from '@/components/DictTag.vue';
+import ProPagination from '@/components/ProPagination.vue';
+import TableToolbar from '@/components/TableToolbar.vue';
+import { useTable } from '@/hooks/useTable';
+import http, { type PageData } from '@/utils/request';
+
+defineOptions({ name: 'SystemRole' });
 
 interface RoleItem {
   id: number;
@@ -79,48 +148,155 @@ interface RoleItem {
   code: string;
   sort: number;
   status: number;
+  dataScope: number;
+  dataScopeDeptIds: number[];
+  remark: string;
 }
 
-const loading = ref(false);
+interface TreeOption {
+  id: number;
+  parentId?: number;
+  name: string;
+  children?: TreeOption[];
+}
+
+const showSearch = ref(true);
 const submitting = ref(false);
-const dialogVisible = ref(false);
-const list = ref<RoleItem[]>([]);
-const total = ref(0);
-const query = reactive({ pageNo: 1, pageSize: 10 });
-const form = reactive({ id: 0, name: '', code: '', sort: 0, status: 0 });
+const dialogOpen = ref(false);
+const menuDialogOpen = ref(false);
+const scopeDialogOpen = ref(false);
+const menuCheckStrictly = ref(true);
+const activeRoleId = ref(0);
+const activeRoleName = ref('');
+const formRef = ref<FormInstance>();
+const menuTreeRef = ref();
+const deptTreeRef = ref();
 
-async function fetchList() {
-  loading.value = true;
-  try {
-    const res = await request.get<any, { list: RoleItem[]; total: number }>('/system/role/page', { params: query });
-    list.value = res.list;
-    total.value = res.total;
-  } finally {
-    loading.value = false;
+const menuTree = ref<TreeOption[]>([]);
+const deptTree = ref<TreeOption[]>([]);
+
+const { loading, list, total, query, fetchList, handleSearch, handleReset, afterDelete } = useTable<
+  RoleItem,
+  { name: string; code: string; status: number | undefined }
+>(
+  (params, signal) =>
+    http.get<PageData<RoleItem>>(
+      '/system/role/page',
+      { ...params, name: params.name || undefined, code: params.code || undefined },
+      { signal }
+    ),
+  { name: '', code: '', status: undefined }
+);
+
+const initialForm = () => ({ id: 0, name: '', code: '', sort: 0, status: 0, remark: '' });
+const form = reactive(initialForm());
+const scopeForm = reactive({ dataScope: 1 as number | undefined, dataScopeDeptIds: [] as number[] });
+
+const formRules: FormRules = {
+  name: [{ required: true, message: '请输入角色名称', trigger: 'blur' }],
+  code: [{ required: true, message: '请输入角色编码', trigger: 'blur' }],
+};
+
+function buildTreeFromFlat(items: Array<{ id: number; parentId: number; name: string }>): TreeOption[] {
+  const map = new Map<number, TreeOption>();
+  const roots: TreeOption[] = [];
+  for (const i of items) map.set(i.id, { ...i, children: [] });
+  for (const n of map.values()) {
+    if (!n.parentId || !map.has(n.parentId)) roots.push(n);
+    else map.get(n.parentId)!.children!.push(n);
   }
+  return roots;
 }
 
-function openDialog(row?: RoleItem) {
-  if (row) {
-    Object.assign(form, { id: row.id, name: row.name, code: row.code, sort: row.sort, status: row.status });
-  } else {
-    Object.assign(form, { id: 0, name: '', code: '', sort: 0, status: 0 });
-  }
-  dialogVisible.value = true;
+function resetForm() {
+  Object.assign(form, initialForm());
+  formRef.value?.clearValidate();
+}
+
+function openCreate() {
+  resetForm();
+  dialogOpen.value = true;
+}
+
+function openEdit(row: RoleItem) {
+  resetForm();
+  Object.assign(form, { id: row.id, name: row.name, code: row.code, sort: row.sort, status: row.status, remark: row.remark });
+  dialogOpen.value = true;
 }
 
 async function handleSubmit() {
+  const valid = await formRef.value?.validate().catch(() => false);
+  if (!valid) return;
   submitting.value = true;
   try {
     if (form.id) {
-      await request.put('/system/role/update', form);
-      ElMessage.success('更新成功');
+      await http.put('/system/role/update', form);
+      ElMessage.success('角色已更新');
     } else {
-      const { id: _id, ...payload } = form;
-      await request.post('/system/role/create', payload);
-      ElMessage.success('创建成功');
+      const { id: _i, ...payload } = form;
+      await http.post('/system/role/create', payload);
+      ElMessage.success('角色已创建');
     }
-    dialogVisible.value = false;
+    dialogOpen.value = false;
+    await fetchList();
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function openAssignMenu(row: RoleItem) {
+  activeRoleId.value = row.id;
+  activeRoleName.value = row.name;
+  const [flatMenus, detail] = await Promise.all([
+    http.get<Array<{ id: number; parentId: number; name: string }>>('/system/menu/simple-list'),
+    http.get<RoleItem & { menuIds: number[] }>('/system/role/get', { id: row.id }),
+  ]);
+  menuTree.value = buildTreeFromFlat(flatMenus);
+  menuDialogOpen.value = true;
+  await nextTick();
+  menuTreeRef.value?.setCheckedKeys(detail.menuIds);
+}
+
+async function saveAssignMenu() {
+  submitting.value = true;
+  try {
+    const checked = (menuTreeRef.value?.getCheckedKeys() ?? []) as number[];
+    const half = (menuTreeRef.value?.getHalfCheckedKeys() ?? []) as number[];
+    const menuIds = [...new Set([...checked, ...half])];
+    await http.put('/system/role/assign-menu', { roleId: activeRoleId.value, menuIds });
+    ElMessage.success('菜单权限已更新');
+    menuDialogOpen.value = false;
+  } finally {
+    submitting.value = false;
+  }
+}
+
+async function openDataScope(row: RoleItem) {
+  activeRoleId.value = row.id;
+  activeRoleName.value = row.name;
+  scopeForm.dataScope = row.dataScope;
+  scopeForm.dataScopeDeptIds = row.dataScopeDeptIds ?? [];
+  if (deptTree.value.length === 0) {
+    deptTree.value = await http.get<TreeOption[]>('/system/dept/simple-list');
+  }
+  scopeDialogOpen.value = true;
+  await nextTick();
+  if (scopeForm.dataScope === 2) {
+    deptTreeRef.value?.setCheckedKeys(scopeForm.dataScopeDeptIds);
+  }
+}
+
+async function saveDataScope() {
+  submitting.value = true;
+  try {
+    const deptIds = scopeForm.dataScope === 2 ? ((deptTreeRef.value?.getCheckedKeys() ?? []) as number[]) : [];
+    await http.put('/system/role/assign-data-scope', {
+      roleId: activeRoleId.value,
+      dataScope: scopeForm.dataScope ?? 1,
+      dataScopeDeptIds: deptIds,
+    });
+    ElMessage.success('数据权限已更新');
+    scopeDialogOpen.value = false;
     await fetchList();
   } finally {
     submitting.value = false;
@@ -128,9 +304,9 @@ async function handleSubmit() {
 }
 
 async function handleDelete(id: number) {
-  await request.delete('/system/role/delete', { params: { id } });
+  await http.delete('/system/role/delete', { id });
   ElMessage.success('删除成功');
-  await fetchList();
+  afterDelete();
 }
 
 onMounted(() => {

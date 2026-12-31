@@ -1,19 +1,19 @@
 import { expect, test } from '@playwright/test';
 
-test('管理员登录并访问用户与角色管理页', async ({ page }) => {
-  await page.goto('/login');
+test.describe('Authentication & Redirect Guard', () => {
+  test('unauthenticated visit redirects to login with redirect query and restores deep link after login', async ({ page }) => {
+    await page.goto('/infra/monitor');
+    await expect(page).toHaveURL(/\/login\?redirect=(%2F|\/)infra(%2F|\/)monitor/);
 
-  await expect(page.getByText('RuoYi-Fastify-Pro 登录')).toBeVisible();
-  await page.getByRole('button', { name: /登\s*录/ }).click();
+    // Verify form validation blocks empty submit
+    await page.getByRole('button', { name: /登\s*录/ }).click();
+    await expect(page.getByText('请输入用户名')).toBeVisible();
 
-  await expect(page).toHaveURL(/\/dashboard/);
-  await expect(page.getByText('系统用户总数')).toBeVisible();
+    await page.getByPlaceholder('请输入用户名').fill('admin');
+    await page.getByPlaceholder('请输入密码').fill('admin123');
+    await page.getByRole('button', { name: /登\s*录/ }).click();
 
-  await page.getByRole('button', { name: '用户管理' }).click();
-  await expect(page).toHaveURL(/\/system\/user/);
-  await expect(page.getByRole('cell', { name: 'admin', exact: true })).toBeVisible();
-
-  await page.getByRole('menuitem', { name: '角色管理' }).click();
-  await expect(page).toHaveURL(/\/system\/role/);
-  await expect(page.getByText('超级管理员')).toBeVisible();
+    await expect(page).toHaveURL(/\/infra\/monitor/);
+    await expect(page.getByText('全链路健康')).toBeVisible();
+  });
 });

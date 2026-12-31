@@ -161,7 +161,7 @@ export const fileRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get(
     '/content/*',
     {
-      schema: { tags: ['文件空间'] },
+      schema: { hide: true },
     },
     async (request, reply) => {
       const rawPath = (request.params as { '*': string })['*'];

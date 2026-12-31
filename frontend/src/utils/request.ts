@@ -1,42 +1,208 @@
-import axios from 'axios';
+import axios, { type AxiosRequestConfig } from 'axios';
 import { ElMessage } from 'element-plus';
 
-export const request = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL || '/admin-api',
-  timeout: 15000,
+export interface ApiEnvelope<T = unknown> {
+  code: number;
+  data: T;
+  msg: string;
+}
+
+export interface PageData<T = unknown> {
+  list: T[];
+  total: number;
+}
+
+const baseURL = import.meta.env.VITE_API_BASE_URL || '/admin-api';
+
+const rawClient = axios.create({
+  baseURL,
+  timeout: 20000,
 });
 
-request.interceptors.request.use((config) => {
+const recentToastTimestamps = new Map<string, number>();
+
+export function showErrorToast(message: string) {
+  const now = Date.now();
+  const prev = recentToastTimestamps.get(message) ?? 0;
+  if (now - prev < 1500) return;
+  recentToastTimestamps.set(message, now);
+  ElMessage.error(message);
+}
+
+let isRefreshing = false;
+let isRedirecting401 = false;
+let refreshWaiters: Array<(token: string | null) => void> = [];
+
+function resolveRefreshWaiters(token: string | null) {
+  for (const waiter of refreshWaiters) waiter(token);
+  refreshWaiters = [];
+}
+
+async function handleUnauthorizedRedirect() {
+  if (isRedirecting401) return;
+  isRedirecting401 = true;
+  localStorage.removeItem('accessToken');
+  localStorage.removeItem('refreshToken');
+  localStorage.removeItem('expiresTime');
+  showErrorToast('登录已过期，请重新登录');
+  try {
+    const { default: router } = await import('@/router');
+    const current = router.currentRoute.value;
+    if (current.path !== '/login') {
+      await router.replace({ path: '/login', query: { redirect: current.fullPath } });
+    }
+  } finally {
+    setTimeout(() => {
+      isRedirecting401 = false;
+    }, 800);
+  }
+}
+
+async function attemptTokenRefresh(): Promise<string | null> {
+  const refreshToken = localStorage.getItem('refreshToken');
+  if (!refreshToken) return null;
+
+  if (isRefreshing) {
+    return new Promise((resolve) => refreshWaiters.push(resolve));
+  }
+
+  isRefreshing = true;
+  try {
+    const res = await axios.post<ApiEnvelope<{ accessToken: string; refreshToken: string; expiresTime: number }>>(
+      `${baseURL}/system/auth/refresh-token`,
+      { refreshToken },
+      { headers: { 'tenant-id': localStorage.getItem('tenantId') || '1' } }
+    );
+    const body = res.data;
+    if (body.code === 0 && body.data?.accessToken) {
+      localStorage.setItem('accessToken', body.data.accessToken);
+      localStorage.setItem('refreshToken', body.data.refreshToken);
+      localStorage.setItem('expiresTime', String(body.data.expiresTime));
+      resolveRefreshWaiters(body.data.accessToken);
+      return body.data.accessToken;
+    }
+    resolveRefreshWaiters(null);
+    return null;
+  } catch {
+    resolveRefreshWaiters(null);
+    return null;
+  } finally {
+    isRefreshing = false;
+  }
+}
+
+rawClient.interceptors.request.use((config) => {
   const token = localStorage.getItem('accessToken');
   const tenantId = localStorage.getItem('tenantId') || '1';
   if (token) {
-    config.headers.Authorization = 'Bearer ' + token;
+    config.headers.Authorization = `Bearer ${token}`;
   }
   config.headers['tenant-id'] = tenantId;
   return config;
 });
 
-request.interceptors.response.use(
+rawClient.interceptors.response.use(
   (response) => {
-    const res = response.data;
-    if (res && typeof res.code === 'number') {
-      if (res.code === 0) return res.data;
-      ElMessage.error(res.msg || '请求失败');
-      return Promise.reject(new Error(res.msg || 'Error'));
+    if (response.config.responseType === 'blob' || response.config.responseType === 'arraybuffer') {
+      return response;
     }
-    return res;
+    const payload = response.data as ApiEnvelope<unknown>;
+    if (payload && typeof payload.code === 'number') {
+      if (payload.code === 0) return response;
+      showErrorToast(payload.msg || '操作失败');
+      return Promise.reject(new Error(payload.msg || 'Business Error'));
+    }
+    return response;
   },
-  (error) => {
-    const status = error.response?.status;
-    if (status === 401) {
-      localStorage.removeItem('accessToken');
-      if (window.location.pathname !== '/login') {
-        window.location.href = '/login';
-      }
+  async (error) => {
+    if (axios.isCancel(error)) {
+      return Promise.reject(error);
     }
-    ElMessage.error(error.response?.data?.msg || error.message || '网络异常');
+
+    const status = error.response?.status as number | undefined;
+    const originalConfig = error.config as (AxiosRequestConfig & { _retried?: boolean }) | undefined;
+    const url = originalConfig?.url ?? '';
+
+    if (
+      status === 401 &&
+      originalConfig &&
+      !originalConfig._retried &&
+      !url.includes('/system/auth/login') &&
+      !url.includes('/system/auth/refresh-token')
+    ) {
+      originalConfig._retried = true;
+      const newToken = await attemptTokenRefresh();
+      if (newToken) {
+        originalConfig.headers = {
+          ...(originalConfig.headers ?? {}),
+          Authorization: `Bearer ${newToken}`,
+        };
+        return rawClient.request(originalConfig);
+      }
+      await handleUnauthorizedRedirect();
+      return Promise.reject(error);
+    }
+
+    if (status === 401) {
+      await handleUnauthorizedRedirect();
+    } else if (status === 403) {
+      showErrorToast(error.response?.data?.msg || '无权限执行该操作');
+    } else {
+      showErrorToast(error.response?.data?.msg || error.message || '网络异常');
+    }
     return Promise.reject(error);
   }
 );
 
-export default request;
+export async function apiRequest<T>(config: AxiosRequestConfig, options?: AxiosRequestConfig): Promise<T> {
+  const res = await rawClient.request<ApiEnvelope<T>>({ ...config, ...options });
+  return res.data.data;
+}
+
+// Orval mutator receives paths prefixed with /admin-api from OpenAPI; strip duplicate prefix safely
+export async function orvalMutator<T>(config: AxiosRequestConfig, options?: AxiosRequestConfig): Promise<T> {
+  const merged = { ...config, ...options };
+  if (merged.url && merged.url.startsWith('/admin-api/')) {
+    merged.url = merged.url.slice('/admin-api'.length);
+  }
+  const res = await rawClient.request<T>(merged);
+  return res.data;
+}
+
+export async function downloadBlob(url: string, params: Record<string, unknown> | undefined, fallbackName: string) {
+  const res = await rawClient.get<Blob>(url, { params, responseType: 'blob' });
+  const disposition = String(res.headers['content-disposition'] ?? '');
+  const match = /filename="?([^"]+)"?/i.exec(disposition);
+  const filename = match?.[1] ?? fallbackName;
+  const blobUrl = URL.createObjectURL(res.data);
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(blobUrl);
+}
+
+export async function uploadMultipart<T>(url: string, file: File, params?: Record<string, string>) {
+  const formData = new FormData();
+  formData.append('file', file);
+  const res = await rawClient.post<ApiEnvelope<T>>(url, formData, {
+    params,
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return res.data.data;
+}
+
+export const http = {
+  get: <T>(url: string, params?: Record<string, unknown>, config?: AxiosRequestConfig) =>
+    apiRequest<T>({ url, method: 'GET', params, ...config }),
+  post: <T>(url: string, data?: unknown, config?: AxiosRequestConfig) =>
+    apiRequest<T>({ url, method: 'POST', data, ...config }),
+  put: <T>(url: string, data?: unknown, config?: AxiosRequestConfig) =>
+    apiRequest<T>({ url, method: 'PUT', data, ...config }),
+  delete: <T>(url: string, params?: Record<string, unknown>, config?: AxiosRequestConfig) =>
+    apiRequest<T>({ url, method: 'DELETE', params, ...config }),
+};
+
+export default http;

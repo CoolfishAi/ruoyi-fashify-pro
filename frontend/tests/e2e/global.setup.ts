@@ -1,10 +1,15 @@
+import { mkdirSync } from 'node:fs';
 import { test as setup, expect } from '@playwright/test';
 
-const authFile = 'tests/e2e/.auth/admin.json';
+const AUTH_FILE = 'tests/e2e/.auth/admin.json';
 
-setup('全局管理员登录态初始化', async ({ page }) => {
+setup('authenticate as platform admin', async ({ page }) => {
+  mkdirSync('tests/e2e/.auth', { recursive: true });
   await page.goto('/login');
+  await page.getByPlaceholder('请输入用户名').fill('admin');
+  await page.getByPlaceholder('请输入密码').fill('admin123');
   await page.getByRole('button', { name: /登\s*录/ }).click();
   await expect(page).toHaveURL(/\/dashboard/);
-  await page.context().storageState({ path: authFile });
+  await expect(page.getByText('用户总数')).toBeVisible();
+  await page.context().storageState({ path: AUTH_FILE });
 });
