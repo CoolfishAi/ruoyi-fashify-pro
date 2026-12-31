@@ -235,6 +235,15 @@ export const dictRoutes: FastifyPluginAsyncZod = async (app) => {
         }
       }
 
+      const [activeType] = await db
+        .select({ id: sysDictType.id })
+        .from(sysDictType)
+        .where(and(eq(sysDictType.type, dictType), eq(sysDictType.deleted, false), eq(sysDictType.status, 0)))
+        .limit(1);
+      if (!activeType) {
+        return ok([]);
+      }
+
       const rows = await db
         .select()
         .from(sysDictData)

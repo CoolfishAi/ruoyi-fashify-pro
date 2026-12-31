@@ -8,12 +8,11 @@ interface SseClient {
   heartbeat: ReturnType<typeof setInterval>;
 }
 
-interface BroadcastPayload {
-  tenantId: number;
-  userId: number;
-  event: string;
-  data: unknown;
-}
+type BroadcastMessage =
+  | { action?: 'event'; tenantId: number; userId: number; event: string; data: unknown }
+  | { action: 'disconnect'; tenantId: number; userId?: number };
+
+const MAX_CONNECTIONS_PER_USER = 5;
 
 class SseManager {
   private readonly clients = new Map<string, Set<SseClient>>();
@@ -33,7 +32,15 @@ class SseManager {
     sub.subscribe(redisKeys.notifyChannel()).catch(() => {});
     sub.on('message', (_channel, raw) => {
       try {
-        const parsed = JSON.parse(raw) as BroadcastPayload;
+        const parsed = JSON.parse(raw) as BroadcastMessage;
+        if (parsed.action === 'disconnect') {
+          if (parsed.userId !== undefined) {
+            this.disconnectUserLocal(parsed.tenantId, parsed.userId);
+          } else {
+            this.disconnectTenantLocal(parsed.tenantId);
+          }
+          return;
+        }
         this.deliverLocal(parsed.tenantId, parsed.userId, parsed.event, parsed.data);
       } catch {
         // ignore invalid pubsub message
@@ -61,7 +68,18 @@ class SseManager {
   add(tenantId: number, userId: number, reply: FastifyReply) {
     const key = this.makeKey(tenantId, userId);
     const set = this.clients.get(key) ?? new Set<SseClient>();
+
+    while (set.size >= MAX_CONNECTIONS_PER_USER) {
+      const oldest = set.values().next().value;
+      if (!oldest) break;
+      this.closeClient(tenantId, userId, oldest);
+    }
+
     const heartbeat = setInterval(() => {
+      if (reply.raw.destroyed || reply.raw.writableEnded) {
+        this.remove(tenantId, userId, client);
+        return;
+      }
       try {
         reply.raw.write(': ping\n\n');
       } catch {
@@ -74,9 +92,20 @@ class SseManager {
     set.add(client);
     this.clients.set(key, set);
 
-    reply.raw.on('close', () => {
-      this.remove(tenantId, userId, client);
-    });
+    const cleanup = () => this.remove(tenantId, userId, client);
+    reply.raw.on('close', cleanup);
+    reply.raw.on('error', cleanup);
+  }
+
+  private closeClient(tenantId: number, userId: number, client: SseClient) {
+    this.remove(tenantId, userId, client);
+    try {
+      if (!client.reply.raw.destroyed && !client.reply.raw.writableEnded) {
+        client.reply.raw.end();
+      }
+    } catch {
+      // ignore closed stream errors
+    }
   }
 
   remove(tenantId: number, userId: number, client: SseClient) {
@@ -88,8 +117,43 @@ class SseManager {
     if (set.size === 0) this.clients.delete(key);
   }
 
+  disconnectUserLocal(tenantId: number, userId: number) {
+    const set = this.clients.get(this.makeKey(tenantId, userId));
+    if (!set) return;
+    for (const client of [...set]) {
+      this.closeClient(tenantId, userId, client);
+    }
+  }
+
+  disconnectTenantLocal(tenantId: number) {
+    const prefix = `${tenantId}:`;
+    for (const [key, set] of [...this.clients.entries()]) {
+      if (!key.startsWith(prefix)) continue;
+      const userId = Number(key.slice(prefix.length));
+      for (const client of [...set]) {
+        this.closeClient(tenantId, userId, client);
+      }
+    }
+  }
+
+  async disconnectUser(redis: Redis, tenantId: number, userId: number) {
+    this.disconnectUserLocal(tenantId, userId);
+    if (this.subRedis) {
+      const msg: BroadcastMessage = { action: 'disconnect', tenantId, userId };
+      await redis.publish(redisKeys.notifyChannel(), JSON.stringify(msg)).catch(() => {});
+    }
+  }
+
+  async disconnectTenant(redis: Redis, tenantId: number) {
+    this.disconnectTenantLocal(tenantId);
+    if (this.subRedis) {
+      const msg: BroadcastMessage = { action: 'disconnect', tenantId };
+      await redis.publish(redisKeys.notifyChannel(), JSON.stringify(msg)).catch(() => {});
+    }
+  }
+
   async publish(redis: Redis, tenantId: number, userId: number, event: string, data: unknown) {
-    const payload: BroadcastPayload = { tenantId, userId, event, data };
+    const payload: BroadcastMessage = { action: 'event', tenantId, userId, event, data };
     if (this.subRedis) {
       await redis.publish(redisKeys.notifyChannel(), JSON.stringify(payload));
     } else {
@@ -101,7 +165,11 @@ class SseManager {
     const set = this.clients.get(this.makeKey(tenantId, userId));
     if (!set) return;
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const client of set) {
+    for (const client of [...set]) {
+      if (client.reply.raw.destroyed || client.reply.raw.writableEnded) {
+        this.remove(tenantId, userId, client);
+        continue;
+      }
       try {
         client.reply.raw.write(frame);
       } catch {

@@ -1,15 +1,23 @@
+import { and, eq } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { db } from '@/framework/database';
 import { ok, pageResult } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, pageSchema } from '@/framework/response/schemas';
 import { requirePermission } from '@/framework/security/auth';
+import { PLATFORM_TENANT_ID, SUPER_ADMIN_ROLE_CODE } from '@/framework/security/constants';
+import { resolveDataScope } from '@/framework/security/data-scope';
 import {
   consumeRefreshToken,
   listOnlineSessions,
+  type OnlineSessionInfo,
   parseDurationToSeconds,
   revokeAccessSession,
 } from '@/framework/security/session';
+import { sseManager } from '@/framework/sse/sse-manager';
+import { sysRole } from '@/modules/system/role/schema';
+import { sysUserRole } from '@/modules/system/user/schema';
 
 const onlineItemSchema = z.object({
   jti: z.string(),
@@ -22,6 +30,41 @@ const onlineItemSchema = z.object({
   userAgent: z.string(),
   loginTime: z.string(),
 });
+
+async function filterSessionsByScope(
+  sessions: OnlineSessionInfo[],
+  authUser: NonNullable<Parameters<typeof resolveDataScope>[0]>
+): Promise<OnlineSessionInfo[]> {
+  const scope = await resolveDataScope(authUser);
+  if (scope.kind === 'all') return sessions;
+  const deptSet = new Set(scope.deptIds);
+  return sessions.filter(
+    (s) =>
+      s.tenantId === authUser.tenantId &&
+      (deptSet.has(s.deptId) || (scope.includeSelfUserId !== null && s.userId === scope.includeSelfUserId))
+  );
+}
+
+async function isPlatformSuperAdminUser(tenantId: number, userId: number): Promise<boolean> {
+  if (tenantId !== PLATFORM_TENANT_ID) return false;
+  if (userId === 1) return true;
+  const rows = await db
+    .select({ id: sysRole.id })
+    .from(sysUserRole)
+    .innerJoin(sysRole, eq(sysUserRole.roleId, sysRole.id))
+    .where(
+      and(
+        eq(sysUserRole.userId, userId),
+        eq(sysUserRole.tenantId, PLATFORM_TENANT_ID),
+        eq(sysRole.tenantId, PLATFORM_TENANT_ID),
+        eq(sysRole.code, SUPER_ADMIN_ROLE_CODE),
+        eq(sysRole.deleted, false),
+        eq(sysRole.status, 0)
+      )
+    )
+    .limit(1);
+  return rows.length > 0;
+}
 
 export const onlineRoutes: FastifyPluginAsyncZod = async (app) => {
   app.get(
@@ -42,6 +85,7 @@ export const onlineRoutes: FastifyPluginAsyncZod = async (app) => {
       const authUser = request.authUser!;
       const { pageNo, pageSize, username } = request.query;
       let sessions = await listOnlineSessions(app.redis, authUser.tenantId, authUser.isPlatformAdmin);
+      sessions = await filterSessionsByScope(sessions, authUser);
       if (username) {
         const lower = username.toLowerCase();
         sessions = sessions.filter((s) => s.username.toLowerCase().includes(lower));
@@ -63,16 +107,21 @@ export const onlineRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const authUser = request.authUser!;
-      const sessions = await listOnlineSessions(app.redis, authUser.tenantId, authUser.isPlatformAdmin);
-      const target = sessions.find((s) => s.jti === request.query.jti);
+      const rawSessions = await listOnlineSessions(app.redis, authUser.tenantId, authUser.isPlatformAdmin);
+      const scopedSessions = await filterSessionsByScope(rawSessions, authUser);
+      const target = scopedSessions.find((s) => s.jti === request.query.jti);
       if (!target) {
         throw new BizError(404, '在线会话不存在或无权操作', 404);
+      }
+      if (!authUser.isPlatformAdmin && (await isPlatformSuperAdminUser(target.tenantId, target.userId))) {
+        throw new BizError(403, '仅平台管理员可强退平台超级管理员会话', 403);
       }
       const accessTtl = parseDurationToSeconds(process.env.JWT_ACCESS_EXPIRES_IN ?? '2h', 7200);
       await revokeAccessSession(app.redis, target.jti, accessTtl);
       if (target.refreshJti) {
         await consumeRefreshToken(app.redis, target.refreshJti);
       }
+      await sseManager.disconnectUser(app.redis, target.tenantId, target.userId);
       return ok(true);
     }
   );

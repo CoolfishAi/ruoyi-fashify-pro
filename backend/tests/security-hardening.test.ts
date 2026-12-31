@@ -4,13 +4,16 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp, resolveTrustProxy } from '@/app';
 import { db } from '@/framework/database';
+import { exportToExcelBuffer, parseExcelBuffer } from '@/framework/excel';
 import { DATA_SCOPE, redisKeys } from '@/framework/security/constants';
 import { getStorageDriver } from '@/framework/storage';
 import { infraConfig } from '@/modules/infra/config/schema';
 import { infraFile } from '@/modules/infra/file/schema';
 import { infraOperateLog } from '@/modules/infra/log/schema';
 import { sysDept } from '@/modules/system/dept/schema';
+import { sysDictData, sysDictType } from '@/modules/system/dict/schema';
 import { sysRole, sysRoleMenu } from '@/modules/system/role/schema';
+import { sysTenantPackage } from '@/modules/system/tenant/schema';
 import { sysUser, sysUserRole } from '@/modules/system/user/schema';
 
 describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout & Job Locks', () => {
@@ -999,5 +1002,145 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
         }
       }
     }
+  });
+
+  it('hardens disabled dict lookup, notify target validation, Excel formula/row limits, codegen tenantId, online super_admin guard, and tenant package validation', async () => {
+    // M3: disabled dict type returns [] instead of stale items
+    const dictKey = `disabled_dict_${suffix}`;
+    const dtRes = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/dict/type/create',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { name: 'Temp Dict', type: dictKey, status: 0 },
+    });
+    const dictTypeId = dtRes.json().data.id as number;
+    const ddRes = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/dict/data/create',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { dictType: dictKey, label: 'ItemA', value: 'a', sort: 1, status: 0 },
+    });
+    const dictDataId = ddRes.json().data.id as number;
+
+    try {
+      await app.inject({
+        method: 'PUT',
+        url: '/admin-api/system/dict/type/update',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: { id: dictTypeId, name: 'Temp Dict', status: 1 },
+      });
+      const listRes = await app.inject({
+        method: 'GET',
+        url: `/admin-api/system/dict/data/list-by-type?dictType=${dictKey}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(listRes.statusCode).toBe(200);
+      expect(listRes.json().data).toEqual([]);
+    } finally {
+      await db.delete(sysDictData).where(eq(sysDictData.id, dictDataId));
+      await db.delete(sysDictType).where(eq(sysDictType.id, dictTypeId));
+      await app.redis.del(redisKeys.dictCache(dictKey));
+    }
+
+    // M4: notify/send rejects nonexistent userId with 404
+    const badNotify = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/notify/send',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { userId: 999_999, title: 'Ghost', content: 'Target missing' },
+    });
+    expect(badNotify.statusCode).toBe(404);
+
+    // M5: Excel export neutralizes formula triggers & parseExcelBuffer enforces maxRows
+    const xlsxBuf = await exportToExcelBuffer(
+      'Test',
+      [{ header: 'Name', key: 'name' }],
+      [{ name: '=CMD|"/C calc"!A0' }, { name: 'safe_value' }]
+    );
+    const parsed = await parseExcelBuffer(xlsxBuf, ['name']);
+    expect(parsed[0].name).toBe(`'=CMD|"/C calc"!A0`);
+    expect(parsed[1].name).toBe('safe_value');
+    await expect(parseExcelBuffer(xlsxBuf, ['name'], 1)).rejects.toThrow(/最多导入 1 行/);
+
+    // M7: codegen for tenant table emits tenantId: getCurrentTenantId()
+    const postPreview = await app.inject({
+      method: 'GET',
+      url: '/admin-api/infra/codegen/preview?tableName=sys_post',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const postRoutes = (postPreview.json().data.files as Array<{ filename: string; content: string }>).find((f) =>
+      f.filename.endsWith('/routes.ts')
+    )!.content;
+    expect(postRoutes).toContain('getCurrentTenantId');
+    expect(postRoutes).toContain('tenantId: getCurrentTenantId()');
+
+    // M9: non-platform-admin with system:online:delete cannot force-logout super_admin session
+    await db.update(sysUser).set({ status: 0, deleted: false }).where(eq(sysUser.id, dept2UserId));
+    await app.inject({
+      method: 'PUT',
+      url: '/admin-api/system/role/assign-data-scope',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { roleId: scopeRoleId, dataScope: DATA_SCOPE.ALL, dataScopeDeptIds: [] },
+    });
+    await app.inject({
+      method: 'PUT',
+      url: '/admin-api/system/role/assign-menu',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { roleId: scopeRoleId, menuIds: [1, 18, 181] },
+    });
+    const opLogin = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/auth/login',
+      headers: { 'tenant-id': '1' },
+      payload: { username: dept2Username, password: 'Password123' },
+    });
+    const opToken = opLogin.json().data.accessToken as string;
+    const adminPayload = JSON.parse(Buffer.from(adminToken.split('.')[1], 'base64url').toString('utf8')) as {
+      jti: string;
+    };
+    const kickAdminRes = await app.inject({
+      method: 'DELETE',
+      url: `/admin-api/system/online/force-logout?jti=${adminPayload.jti}`,
+      headers: { Authorization: `Bearer ${opToken}` },
+    });
+    expect(kickAdminRes.statusCode).toBe(403);
+
+    // L1: tenant package deduplicates menuIds, rejects invalid menu IDs, and tenant 1 rejects past expireTime
+    const badPkg = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/tenant/package/create',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { name: `BadPkg_${suffix}`, status: 0, menuIds: [999_999] },
+    });
+    expect(badPkg.json().code).toBe(400);
+
+    const dupPkg = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/tenant/package/create',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: { name: `DupPkg_${suffix}`, status: 0, menuIds: [1, 10, 10] },
+    });
+    const dupPkgId = dupPkg.json().data.id as number;
+    try {
+      const [pkgRow] = await db.select().from(sysTenantPackage).where(eq(sysTenantPackage.id, dupPkgId));
+      expect(pkgRow.menuIds).toEqual([1, 10]);
+    } finally {
+      await db.delete(sysTenantPackage).where(eq(sysTenantPackage.id, dupPkgId));
+    }
+
+    const pastPlatformExpire = await app.inject({
+      method: 'PUT',
+      url: '/admin-api/system/tenant/update',
+      headers: { Authorization: `Bearer ${adminToken}` },
+      payload: {
+        id: 1,
+        name: '默认租户',
+        packageId: 1,
+        accountCount: 999,
+        status: 0,
+        expireTime: '2020-01-01T00:00:00.000Z',
+      },
+    });
+    expect(pastPlatformExpire.json().code).toBe(400);
   });
 });

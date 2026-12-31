@@ -26,6 +26,7 @@ import {
   verifyMathCaptcha,
 } from '@/framework/security/session';
 import { signFileContentUrl } from '@/framework/storage';
+import { sseManager } from '@/framework/sse/sse-manager';
 import { buildTree } from '@/framework/utils/tree';
 import { infraConfig } from '@/modules/infra/config/schema';
 import { infraLoginLog } from '@/modules/infra/log/schema';
@@ -466,9 +467,11 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const accessTtl = parseDurationToSeconds(process.env.JWT_ACCESS_EXPIRES_IN ?? '2h', 7200);
+      let logoutTarget: { tenantId: number; userId: number } | null = null;
       try {
         const payload = await request.jwtVerify<JwtAccessPayload>();
         if (payload.tokenType === 'access' && payload.jti) {
+          logoutTarget = { tenantId: payload.tenantId, userId: payload.userId };
           const rawSession = await app.redis.get(redisKeys.session(payload.jti));
           if (rawSession) {
             try {
@@ -493,12 +496,17 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
           if (decoded.tokenType === 'refresh' && decoded.jti) {
             const stored = await consumeRefreshToken(app.redis, decoded.jti);
             if (stored?.accessJti) {
+              logoutTarget ??= { tenantId: stored.tenantId, userId: stored.userId };
               await revokeAccessSession(app.redis, stored.accessJti, accessTtl);
             }
           }
         } catch {
           // ignore expired refresh token
         }
+      }
+
+      if (logoutTarget) {
+        await sseManager.disconnectUser(app.redis, logoutTarget.tenantId, logoutTarget.userId);
       }
 
       return ok(true);

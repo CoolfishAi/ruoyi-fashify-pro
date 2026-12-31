@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { and, eq, inArray } from 'drizzle-orm';
 import type Redis from 'ioredis';
 import { db } from '@/framework/database';
+import { sseManager } from '@/framework/sse/sse-manager';
 import { sysMenu } from '@/modules/system/menu/schema';
 import { sysRole, sysRoleMenu } from '@/modules/system/role/schema';
 import { sysTenant, sysTenantPackage } from '@/modules/system/tenant/schema';
@@ -27,6 +28,7 @@ export interface AuthUserContext {
   roleScopes: RoleScopeEntry[];
   permissions: string[];
   allowedMenuIds: number[] | null;
+  tenantExpireAt?: number;
 }
 
 export interface OnlineSessionInfo {
@@ -64,7 +66,12 @@ export async function loadUserAuthContext(
   const cached = await redis.get(cacheKey);
   if (cached) {
     try {
-      return JSON.parse(cached) as AuthUserContext;
+      const parsed = JSON.parse(cached) as AuthUserContext;
+      if (parsed.tenantExpireAt && parsed.tenantExpireAt <= Date.now()) {
+        await redis.del(cacheKey);
+        return null;
+      }
+      return parsed;
     } catch {
       await redis.del(cacheKey);
     }
@@ -159,6 +166,7 @@ export async function loadUserAuthContext(
     })),
     permissions,
     allowedMenuIds,
+    tenantExpireAt: tenant.expireTime.getTime(),
   };
 
   await redis.set(cacheKey, JSON.stringify(ctx), 'EX', PERM_CACHE_TTL_SECONDS);
@@ -235,6 +243,50 @@ export async function revokeAllUserSessions(
   } while (cursor !== '0');
 
   await invalidateUserPermCache(redis, tenantId, userId);
+  if (!options?.excludeJti) {
+    await sseManager.disconnectUser(redis, tenantId, userId);
+  }
+  return revoked;
+}
+
+export async function revokeAllTenantSessions(redis: Redis, tenantId: number): Promise<number> {
+  const accessTtl = parseDurationToSeconds(process.env.JWT_ACCESS_EXPIRES_IN ?? '2h', 7200);
+  const sessions = await listOnlineSessions(redis, tenantId, false);
+  let revoked = 0;
+
+  for (const session of sessions) {
+    await revokeAccessSession(redis, session.jti, accessTtl);
+    if (session.refreshJti) {
+      await consumeRefreshToken(redis, session.refreshJti);
+    }
+    revoked++;
+  }
+
+  let cursor = '0';
+  do {
+    const [nextCursor, keys] = await redis.scan(cursor, 'MATCH', redisKeys.refreshPattern(), 'COUNT', 100);
+    cursor = nextCursor;
+    if (keys.length === 0) continue;
+    const values = await redis.mget(...keys);
+    for (let i = 0; i < keys.length; i++) {
+      const raw = values[i];
+      if (!raw) continue;
+      try {
+        const meta = JSON.parse(raw) as { userId: number; tenantId: number; accessJti: string };
+        if (meta.tenantId !== tenantId) continue;
+        await redis.del(keys[i]);
+        if (meta.accessJti) {
+          await revokeAccessSession(redis, meta.accessJti, accessTtl);
+        }
+        revoked++;
+      } catch {
+        // ignore malformed entry
+      }
+    }
+  } while (cursor !== '0');
+
+  await invalidateByPattern(redis, redisKeys.permTenantPattern(tenantId));
+  await sseManager.disconnectTenant(redis, tenantId);
   return revoked;
 }
 

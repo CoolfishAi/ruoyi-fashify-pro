@@ -9,6 +9,7 @@ import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, idOkSchema, okSchema, pageSchema, toIso } from '@/framework/response/schemas';
 import { authenticate, requirePermission } from '@/framework/security/auth';
 import { sseManager } from '@/framework/sse/sse-manager';
+import { sysUser } from '@/modules/system/user/schema';
 import { sysNotifyMessage } from './schema';
 
 const notifyItemSchema = z.object({
@@ -162,6 +163,15 @@ export const notifyRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const tenantId = getCurrentTenantId();
+      const [targetUser] = await db
+        .select({ id: sysUser.id })
+        .from(sysUser)
+        .where(tenantWhere(sysUser, eq(sysUser.id, request.body.userId)))
+        .limit(1);
+      if (!targetUser) {
+        throw new BizError(404, '目标用户不存在', 404);
+      }
+
       const [created] = await db
         .insert(sysNotifyMessage)
         .values({

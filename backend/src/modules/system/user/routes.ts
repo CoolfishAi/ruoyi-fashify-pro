@@ -1110,6 +1110,17 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
           errors.push(`第 ${line} 行: 用户名、昵称或密码(至少6位)无效`);
           continue;
         }
+        if (
+          row.username.length > 64 ||
+          row.nickname.length > 64 ||
+          row.password.length > 64 ||
+          (row.mobile && row.mobile.length > 32) ||
+          (row.email && row.email.length > 128)
+        ) {
+          skipped++;
+          errors.push(`第 ${line} 行: 字段长度超出数据库限制`);
+          continue;
+        }
         const [exists] = await db
           .select({ id: sysUser.id })
           .from(sysUser)

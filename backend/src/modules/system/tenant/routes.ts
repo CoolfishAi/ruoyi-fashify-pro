@@ -1,5 +1,5 @@
 import bcrypt from 'bcryptjs';
-import { and, asc, count, desc, eq, ilike } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { db } from '@/framework/database';
@@ -15,11 +15,25 @@ import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, idOkSchema, okSchema, pageSchema, toIso } from '@/framework/response/schemas';
 import { requirePermission, requirePlatformAdmin } from '@/framework/security/auth';
 import { DATA_SCOPE, PLATFORM_TENANT_ID, redisKeys } from '@/framework/security/constants';
-import { invalidateByPattern } from '@/framework/security/session';
+import { invalidateByPattern, revokeAllTenantSessions } from '@/framework/security/session';
 import { sysDept } from '@/modules/system/dept/schema';
+import { sysMenu } from '@/modules/system/menu/schema';
 import { sysRole, sysRoleMenu } from '@/modules/system/role/schema';
 import { sysUser, sysUserRole } from '@/modules/system/user/schema';
 import { sysTenant, sysTenantPackage } from './schema';
+
+async function validatePackageMenuIds(menuIds: number[]): Promise<number[]> {
+  const deduped = [...new Set(menuIds)];
+  if (deduped.length === 0) return [];
+  const valid = await db
+    .select({ id: sysMenu.id })
+    .from(sysMenu)
+    .where(and(inArray(sysMenu.id, deduped), eq(sysMenu.deleted, false)));
+  if (valid.length !== deduped.length) {
+    throw new BizError(400, '租户套餐包含无效或已删除的菜单 ID');
+  }
+  return deduped;
+}
 
 const tenantItemSchema = z.object({
   id: z.number(),
@@ -167,6 +181,7 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
         .from(sysTenantPackage)
         .where(notDeletedWhere(sysTenantPackage, eq(sysTenantPackage.id, body.packageId)));
       if (!pkg) throw new BizError(400, '所选租户套餐不存在');
+      if (pkg.status !== 0) throw new BizError(400, '所选租户套餐已停用');
 
       const parsedExpire = expireTime ? new Date(expireTime) : new Date('2099-12-31T23:59:59.000Z');
       if (Number.isNaN(parsedExpire.getTime())) throw new BizError(400, '过期时间格式无效');
@@ -209,10 +224,11 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
           })
           .returning({ id: sysRole.id });
 
-        if (pkg.menuIds.length > 0) {
+        const uniquePkgMenuIds = [...new Set(pkg.menuIds ?? [])];
+        if (uniquePkgMenuIds.length > 0) {
           await tx
             .insert(sysRoleMenu)
-            .values(pkg.menuIds.map((menuId) => ({ roleId: adminRole.id, menuId, tenantId: tenant.id })));
+            .values(uniquePkgMenuIds.map((menuId) => ({ roleId: adminRole.id, menuId, tenantId: tenant.id })));
         }
 
         if (adminUsername && adminPassword) {
@@ -270,12 +286,16 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
       }
       const parsedExpire = new Date(expireTime);
       if (Number.isNaN(parsedExpire.getTime())) throw new BizError(400, '过期时间格式无效');
+      if (id === PLATFORM_TENANT_ID && parsedExpire.getTime() <= Date.now()) {
+        throw new BizError(400, '平台默认租户过期时间不能早于当前时间');
+      }
 
       const [pkg] = await db
-        .select({ id: sysTenantPackage.id })
+        .select({ id: sysTenantPackage.id, status: sysTenantPackage.status })
         .from(sysTenantPackage)
         .where(notDeletedWhere(sysTenantPackage, eq(sysTenantPackage.id, body.packageId)));
       if (!pkg) throw new BizError(400, '所选租户套餐不存在');
+      if (pkg.status !== 0) throw new BizError(400, '所选租户套餐已停用');
 
       const updated = await db
         .update(sysTenant)
@@ -283,7 +303,11 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
         .where(notDeletedWhere(sysTenant, eq(sysTenant.id, id)))
         .returning({ id: sysTenant.id });
       if (updated.length === 0) throw new BizError(404, '租户不存在', 404);
-      await invalidateByPattern(app.redis, redisKeys.permTenantPattern(id));
+      if (body.status !== 0 || parsedExpire.getTime() <= Date.now()) {
+        await revokeAllTenantSessions(app.redis, id);
+      } else {
+        await invalidateByPattern(app.redis, redisKeys.permTenantPattern(id));
+      }
       return ok(true);
     }
   );
@@ -308,7 +332,7 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
         .where(notDeletedWhere(sysTenant, eq(sysTenant.id, request.query.id)))
         .returning({ id: sysTenant.id });
       if (deleted.length === 0) throw new BizError(404, '租户不存在', 404);
-      await invalidateByPattern(app.redis, redisKeys.permTenantPattern(request.query.id));
+      await revokeAllTenantSessions(app.redis, request.query.id);
       return ok(true);
     }
   );
@@ -394,9 +418,10 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (request) => {
+      const menuIds = await validatePackageMenuIds(request.body.menuIds);
       const [created] = await db
         .insert(sysTenantPackage)
-        .values({ ...request.body, ...auditCreateFields() })
+        .values({ ...request.body, menuIds, ...auditCreateFields() })
         .returning({ id: sysTenantPackage.id });
       return ok({ id: created.id });
     }
@@ -419,10 +444,11 @@ export const tenantRoutes: FastifyPluginAsyncZod = async (app) => {
       },
     },
     async (request) => {
-      const { id, ...body } = request.body;
+      const { id, menuIds: rawMenuIds, ...body } = request.body;
+      const menuIds = await validatePackageMenuIds(rawMenuIds);
       const updated = await db
         .update(sysTenantPackage)
-        .set({ ...body, ...auditUpdateFields() })
+        .set({ ...body, menuIds, ...auditUpdateFields() })
         .where(notDeletedWhere(sysTenantPackage, eq(sysTenantPackage.id, id)))
         .returning({ id: sysTenantPackage.id });
       if (updated.length === 0) throw new BizError(404, '租户套餐不存在', 404);

@@ -1,9 +1,19 @@
 import ExcelJS from 'exceljs';
+import { BizError } from '@/framework/response/error-handler';
 
 export interface ExcelColumn<T> {
   header: string;
   key: keyof T & string;
   width?: number;
+}
+
+const FORMULA_TRIGGER_RE = /^[=+\-@\t\r]/;
+
+function sanitizeExcelCell(val: unknown): unknown {
+  if (typeof val === 'string' && FORMULA_TRIGGER_RE.test(val)) {
+    return `'${val}`;
+  }
+  return val;
 }
 
 export async function exportToExcelBuffer<T extends Record<string, unknown>>(
@@ -28,7 +38,11 @@ export async function exportToExcelBuffer<T extends Record<string, unknown>>(
   };
 
   for (const row of rows) {
-    sheet.addRow(row);
+    const safeRow: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(row)) {
+      safeRow[k] = sanitizeExcelCell(v);
+    }
+    sheet.addRow(safeRow);
   }
 
   const out = await workbook.xlsx.writeBuffer();
@@ -37,7 +51,8 @@ export async function exportToExcelBuffer<T extends Record<string, unknown>>(
 
 export async function parseExcelBuffer(
   buffer: Buffer,
-  columnKeys: string[]
+  columnKeys: string[],
+  maxRows = 1000
 ): Promise<Array<Record<string, string>>> {
   const workbook = new ExcelJS.Workbook();
   const arrayBuffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
@@ -46,8 +61,9 @@ export async function parseExcelBuffer(
   if (!sheet) return [];
 
   const rows: Array<Record<string, string>> = [];
+  let exceeded = false;
   sheet.eachRow((row, rowNumber) => {
-    if (rowNumber === 1) return;
+    if (rowNumber === 1 || exceeded) return;
     const item: Record<string, string> = {};
     let hasValue = false;
     columnKeys.forEach((key, idx) => {
@@ -62,7 +78,16 @@ export async function parseExcelBuffer(
       item[key] = text.trim();
       if (item[key]) hasValue = true;
     });
-    if (hasValue) rows.push(item);
+    if (hasValue) {
+      if (rows.length >= maxRows) {
+        exceeded = true;
+        return;
+      }
+      rows.push(item);
+    }
   });
+  if (exceeded) {
+    throw new BizError(400, `单次最多导入 ${maxRows} 行数据`);
+  }
   return rows;
 }
