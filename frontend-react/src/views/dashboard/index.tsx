@@ -163,10 +163,7 @@ export const DashboardPage: FC = () => {
     [counts]
   );
 
-  const visibleShortcuts = useMemo(
-    () => SHORTCUTS.filter((item) => hasPermission(item.perm)),
-    [hasPermission]
-  );
+  const visibleShortcuts = SHORTCUTS.filter((item) => hasPermission(item.perm));
 
   const maxTrendValue = useMemo(
     () => Math.max(1, ...trend.flatMap((d) => [d.operates, d.logins])),

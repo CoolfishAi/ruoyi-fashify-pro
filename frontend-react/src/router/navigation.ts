@@ -24,3 +24,17 @@ export function getCurrentFullPath(): string {
   if (typeof window === 'undefined') return '/';
   return `${window.location.pathname}${window.location.search}${window.location.hash}`;
 }
+
+export function resolveSafeRedirect(search: string): string {
+  const rawRedirect = new URLSearchParams(search).get('redirect');
+  if (
+    rawRedirect &&
+    rawRedirect.startsWith('/') &&
+    !rawRedirect.startsWith('//') &&
+    rawRedirect !== '/login' &&
+    !rawRedirect.startsWith('/login?')
+  ) {
+    return rawRedirect;
+  }
+  return '/dashboard';
+}

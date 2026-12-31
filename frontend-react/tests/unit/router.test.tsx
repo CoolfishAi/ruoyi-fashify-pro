@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
 vi.mock('@ant-design/pro-components', () => ({
@@ -53,9 +53,13 @@ function createDeferred<T>() {
   return { promise, resolve, reject };
 }
 
-function LocationProbe() {
+function LocationProbe({ history }: { history?: string[] }) {
   const location = useLocation();
-  return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+  const full = `${location.pathname}${location.search}`;
+  useEffect(() => {
+    history?.push(full);
+  }, [history, full]);
+  return <div data-testid="location">{full}</div>;
 }
 
 describe('Task 4 router guards', () => {
@@ -255,5 +259,126 @@ describe('Task 4 router guards', () => {
       expect(screen.getByTestId('location').textContent).toBe('/403');
     });
     expect(screen.getByText('无权访问当前页面')).toBeTruthy();
+  });
+
+  it('completes login permission fetch and navigates directly to ?redirect without bouncing to /dashboard', async () => {
+    const visited: string[] = [];
+    apiMocks.postAdminApiSystemAuthLogin.mockResolvedValue({
+      data: {
+        accessToken: 'fresh-token',
+        refreshToken: 'fresh-refresh',
+        expiresTime: Date.now() + 60_000,
+      },
+    });
+
+    const permDeferred = createDeferred<{
+      data: {
+        user: {
+          id: number;
+          username: string;
+          nickname: string;
+          avatar: string;
+          deptId: number;
+          tenantId: number;
+          isPlatformAdmin: boolean;
+        };
+        roles: string[];
+        permissions: string[];
+        menus: Array<{
+          id: number;
+          name: string;
+          permission: string;
+          type: number;
+          path: string;
+          component: string;
+        }>;
+      };
+    }>();
+    apiMocks.getAdminApiSystemAuthGetPermissionInfo.mockReturnValue(permDeferred.promise);
+
+    render(
+      <MemoryRouter initialEntries={['/login?redirect=%2Finfra%2Fmonitor%3Ftab%3D1']}>
+        <AppRoutes />
+        <LocationProbe history={visited} />
+      </MemoryRouter>
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('请输入用户名'), { target: { value: 'admin' } });
+    fireEvent.change(screen.getByPlaceholderText('请输入密码'), { target: { value: 'admin123' } });
+    fireEvent.click(screen.getByRole('button', { name: /登\s*录/ }));
+
+    await waitFor(() => {
+      expect(apiMocks.getAdminApiSystemAuthGetPermissionInfo).toHaveBeenCalledTimes(1);
+    });
+    expect(useAuthStore.getState().accessToken).toBe('fresh-token');
+    expect(screen.getByTestId('location').textContent).toBe(
+      '/login?redirect=%2Finfra%2Fmonitor%3Ftab%3D1'
+    );
+    expect(screen.getByPlaceholderText('请输入用户名')).toBeTruthy();
+
+    permDeferred.resolve({
+      data: {
+        user: {
+          id: 1,
+          username: 'admin',
+          nickname: '超级管理员',
+          avatar: '',
+          deptId: 1,
+          tenantId: 1,
+          isPlatformAdmin: true,
+        },
+        roles: ['super_admin'],
+        permissions: ['*:*:*'],
+        menus: [
+          {
+            id: 10,
+            name: '系统监控',
+            permission: 'infra:monitor:query',
+            type: 2,
+            path: '/infra/monitor',
+            component: 'infra/monitor/index',
+          },
+        ],
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location').textContent).toBe('/infra/monitor?tab=1');
+    });
+    expect(visited).not.toContain('/dashboard');
+  });
+
+  it('clears tokens and preserves /login?redirect when fetchPermissionInfo fails during login', async () => {
+    apiMocks.postAdminApiSystemAuthLogin.mockResolvedValue({
+      data: {
+        accessToken: 'temp-token',
+        refreshToken: 'temp-refresh',
+        expiresTime: Date.now() + 60_000,
+      },
+    });
+    apiMocks.getAdminApiSystemAuthGetPermissionInfo.mockRejectedValue(new Error('perm failed'));
+
+    render(
+      <MemoryRouter initialEntries={['/login?redirect=%2Finfra%2Fmonitor%3Ftab%3D1']}>
+        <AppRoutes />
+        <LocationProbe />
+      </MemoryRouter>
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('请输入用户名'), { target: { value: 'admin' } });
+    fireEvent.change(screen.getByPlaceholderText('请输入密码'), { target: { value: 'admin123' } });
+    fireEvent.click(screen.getByRole('button', { name: /登\s*录/ }));
+
+    await waitFor(() => {
+      expect(apiMocks.getAdminApiSystemAuthGetPermissionInfo).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(useAuthStore.getState().accessToken).toBe('');
+    });
+    expect(localStorage.getItem('accessToken')).toBeNull();
+    expect(usePermissionStore.getState().loaded).toBe(false);
+    expect(screen.getByTestId('location').textContent).toBe(
+      '/login?redirect=%2Finfra%2Fmonitor%3Ftab%3D1'
+    );
   });
 });

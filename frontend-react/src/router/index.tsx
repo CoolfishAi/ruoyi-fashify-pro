@@ -11,6 +11,7 @@ import {
 import { Spin } from 'antd';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { MainLayout } from '@/layout';
+import { resolveSafeRedirect } from '@/router/navigation';
 import { useAuthStore } from '@/store/auth';
 import { useNotifyStore } from '@/store/notify';
 import { usePermissionStore, type MenuNode } from '@/store/permission';
@@ -95,11 +96,13 @@ const PageLoadingFallback: FC = () => (
 );
 
 const GuestOnly: FC<{ children: ReactNode }> = ({ children }) => {
+  const location = useLocation();
   const accessToken = useAuthStore((state) => state.accessToken);
+  const loaded = usePermissionStore((state) => state.loaded);
   const token =
     accessToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('accessToken') || '' : '');
-  if (token) {
-    return <Navigate to="/dashboard" replace />;
+  if (token && loaded) {
+    return <Navigate to={resolveSafeRedirect(location.search)} replace />;
   }
   return <>{children}</>;
 };

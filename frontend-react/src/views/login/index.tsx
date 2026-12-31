@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState, type FC } from 'react';
 import { LockOutlined, UserOutlined } from '@ant-design/icons';
 import { Button, Checkbox, Form, Input, Select } from 'antd';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import {
   getAdminApiSystemAuthCaptcha,
   getAdminApiSystemTenantSimpleList,
   postAdminApiSystemAuthLogin,
   unwrapApi,
 } from '@/api';
+import { resolveSafeRedirect } from '@/router/navigation';
 import { useAuthStore } from '@/store/auth';
 import { usePermissionStore } from '@/store/permission';
 import { getFeedback } from '@/utils/feedback';
@@ -35,10 +36,12 @@ const isDev = import.meta.env.DEV;
 
 export const LoginPage: FC = () => {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const location = useLocation();
   const setTenantId = useAuthStore((state) => state.setTenantId);
   const setTokens = useAuthStore((state) => state.setTokens);
+  const clearLocalState = useAuthStore((state) => state.clearLocalState);
   const fetchPermissionInfo = usePermissionStore((state) => state.fetchPermissionInfo);
+  const resetPermission = usePermissionStore((state) => state.reset);
 
   const [form] = Form.useForm<LoginFormValues>();
   const [loading, setLoading] = useState(false);
@@ -81,6 +84,7 @@ export const LoginPage: FC = () => {
 
   const handleSubmit = async (values: LoginFormValues) => {
     setLoading(true);
+    let tokensApplied = false;
     try {
       const res = await unwrapApi(
         postAdminApiSystemAuthLogin(
@@ -97,6 +101,7 @@ export const LoginPage: FC = () => {
 
       setTenantId(values.tenantId);
       setTokens(res);
+      tokensApplied = true;
 
       if (values.rememberMe) {
         localStorage.setItem('remember.username', values.username.trim());
@@ -107,13 +112,12 @@ export const LoginPage: FC = () => {
       await fetchPermissionInfo();
       getFeedback().message.success('登录成功');
 
-      const rawRedirect = searchParams.get('redirect');
-      const target =
-        rawRedirect && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//')
-          ? rawRedirect
-          : '/dashboard';
-      navigate(target, { replace: true });
+      navigate(resolveSafeRedirect(location.search), { replace: true });
     } catch {
+      if (tokensApplied) {
+        clearLocalState();
+        resetPermission();
+      }
       if (captcha.enabled) {
         void loadCaptcha();
       }
