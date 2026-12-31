@@ -7,6 +7,11 @@
 import type {
   GetAdminApiSystemUserProfile200,
   PostAdminApiSystemUserProfileAvatar200,
+  PostAdminApiSystemUserProfileTotpDisable200,
+  PostAdminApiSystemUserProfileTotpDisableBody,
+  PostAdminApiSystemUserProfileTotpEnable200,
+  PostAdminApiSystemUserProfileTotpEnableBody,
+  PostAdminApiSystemUserProfileTotpSetup200,
   PutAdminApiSystemUserProfile200,
   PutAdminApiSystemUserProfileBody,
   PutAdminApiSystemUserProfilePassword200,
@@ -37,6 +42,34 @@ type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
     },
       options);
     }
+  export const postAdminApiSystemUserProfileTotpSetup = (
+
+ options?: SecondParameter<typeof orvalMutator<PostAdminApiSystemUserProfileTotpSetup200>>,) => {
+      return orvalMutator<PostAdminApiSystemUserProfileTotpSetup200>(
+      {url: `/admin-api/system/user/profile/totp/setup`, method: 'POST'
+    },
+      options);
+    }
+  export const postAdminApiSystemUserProfileTotpEnable = (
+    postAdminApiSystemUserProfileTotpEnableBody: PostAdminApiSystemUserProfileTotpEnableBody,
+ options?: SecondParameter<typeof orvalMutator<PostAdminApiSystemUserProfileTotpEnable200>>,) => {
+      return orvalMutator<PostAdminApiSystemUserProfileTotpEnable200>(
+      {url: `/admin-api/system/user/profile/totp/enable`, method: 'POST',
+      headers: {'Content-Type': 'application/json', },
+      data: postAdminApiSystemUserProfileTotpEnableBody
+    },
+      options);
+    }
+  export const postAdminApiSystemUserProfileTotpDisable = (
+    postAdminApiSystemUserProfileTotpDisableBody: PostAdminApiSystemUserProfileTotpDisableBody,
+ options?: SecondParameter<typeof orvalMutator<PostAdminApiSystemUserProfileTotpDisable200>>,) => {
+      return orvalMutator<PostAdminApiSystemUserProfileTotpDisable200>(
+      {url: `/admin-api/system/user/profile/totp/disable`, method: 'POST',
+      headers: {'Content-Type': 'application/json', },
+      data: postAdminApiSystemUserProfileTotpDisableBody
+    },
+      options);
+    }
   export const postAdminApiSystemUserProfileAvatar = (
 
  options?: SecondParameter<typeof orvalMutator<PostAdminApiSystemUserProfileAvatar200>>,) => {
@@ -57,5 +90,8 @@ type SecondParameter<T extends (...args: never) => unknown> = Parameters<T>[1];
     }
   export type GetAdminApiSystemUserProfileResult = NonNullable<Awaited<ReturnType<typeof getAdminApiSystemUserProfile>>>
 export type PutAdminApiSystemUserProfileResult = NonNullable<Awaited<ReturnType<typeof putAdminApiSystemUserProfile>>>
+export type PostAdminApiSystemUserProfileTotpSetupResult = NonNullable<Awaited<ReturnType<typeof postAdminApiSystemUserProfileTotpSetup>>>
+export type PostAdminApiSystemUserProfileTotpEnableResult = NonNullable<Awaited<ReturnType<typeof postAdminApiSystemUserProfileTotpEnable>>>
+export type PostAdminApiSystemUserProfileTotpDisableResult = NonNullable<Awaited<ReturnType<typeof postAdminApiSystemUserProfileTotpDisable>>>
 export type PostAdminApiSystemUserProfileAvatarResult = NonNullable<Awaited<ReturnType<typeof postAdminApiSystemUserProfileAvatar>>>
 export type PutAdminApiSystemUserProfilePasswordResult = NonNullable<Awaited<ReturnType<typeof putAdminApiSystemUserProfilePassword>>>

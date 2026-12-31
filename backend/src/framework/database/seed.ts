@@ -12,6 +12,7 @@ import { sysTenant, sysTenantPackage } from '@/modules/system/tenant/schema';
 import { sysUser, sysUserRole } from '@/modules/system/user/schema';
 import { infraConfig } from '@/modules/infra/config/schema';
 import { infraJob } from '@/modules/infra/job/schema';
+import { infraMsgChannel, infraMsgTemplate } from '@/modules/infra/message/schema';
 
 const SEED_MENUS = [
   // Top directories
@@ -36,6 +37,7 @@ const SEED_MENUS = [
   { id: 23, parentId: 2, name: '定时任务', permission: 'infra:job:query', type: 2, sort: 4, path: '/infra/job', component: 'infra/job/index', icon: 'Timer', visible: true, keepAlive: true, status: 0 },
   { id: 24, parentId: 2, name: '代码生成', permission: 'infra:codegen:query', type: 2, sort: 5, path: '/infra/codegen', component: 'infra/codegen/index', icon: 'MagicStick', visible: true, keepAlive: true, status: 0 },
   { id: 25, parentId: 2, name: '系统监控', permission: 'infra:monitor:query', type: 2, sort: 6, path: '/infra/monitor', component: 'infra/monitor/index', icon: 'Monitor', visible: true, keepAlive: true, status: 0 },
+  { id: 26, parentId: 2, name: '消息通道', permission: 'infra:message:query', type: 2, sort: 7, path: '/infra/message', component: 'infra/message/index', icon: 'Message', visible: true, keepAlive: true, status: 0 },
 
   // Button permissions
   { id: 101, parentId: 10, name: '用户新增', permission: 'system:user:create', type: 3, sort: 1, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
@@ -79,12 +81,16 @@ const SEED_MENUS = [
   { id: 242, parentId: 24, name: '修改表配置', permission: 'infra:codegen:update', type: 3, sort: 2, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
   { id: 243, parentId: 24, name: '删除表配置', permission: 'infra:codegen:delete', type: 3, sort: 3, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
   { id: 244, parentId: 24, name: '下载代码', permission: 'infra:codegen:download', type: 3, sort: 4, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
+  { id: 261, parentId: 26, name: '通道新增', permission: 'infra:message:create', type: 3, sort: 1, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
+  { id: 262, parentId: 26, name: '通道修改', permission: 'infra:message:update', type: 3, sort: 2, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
+  { id: 263, parentId: 26, name: '通道删除', permission: 'infra:message:delete', type: 3, sort: 3, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
+  { id: 264, parentId: 26, name: '消息发送', permission: 'infra:message:send', type: 3, sort: 4, path: '', component: '', icon: '', visible: true, keepAlive: true, status: 0 },
 ];
 
 async function seed() {
   console.log('Seeding initial RuoYi-Fastify-Pro data...');
 
-  const platformOnlyMenuIds = new Set([12, 15, 16, 20, 23, 24, 25]);
+  const platformOnlyMenuIds = new Set([12, 15, 16, 20, 23, 24, 25, 26]);
   const defaultPackageMenuIds = SEED_MENUS.filter(
     (m) => !platformOnlyMenuIds.has(m.id) && !platformOnlyMenuIds.has(m.parentId)
   ).map((m) => m.id);
@@ -212,14 +218,13 @@ async function seed() {
   await db
     .insert(sysRoleMenu)
     .values(
-      SEED_MENUS.map((m, idx) => ({
-        id: idx + 1,
+      SEED_MENUS.map((m) => ({
         roleId: 1,
         menuId: m.id,
         tenantId: 1,
       }))
     )
-    .onConflictDoNothing();
+    .onConflictDoNothing({ target: [sysRoleMenu.tenantId, sysRoleMenu.roleId, sysRoleMenu.menuId] });
 
   await db
     .insert(sysDictType)
@@ -279,6 +284,41 @@ async function seed() {
       { id: 2, name: '清理过期操作日志', handlerName: 'cleanExpiredLogs', handlerParam: '{"retentionDays":30}', cronExpression: '0 0 3 * * *', status: 1, remark: '按保留天数清理历史日志' },
     ])
     .onConflictDoNothing();
+
+  const [existingMockChannel] = await db
+    .select({ id: infraMsgChannel.id })
+    .from(infraMsgChannel)
+    .where(and(eq(infraMsgChannel.code, 'mock_default'), eq(infraMsgChannel.deleted, false)))
+    .limit(1);
+  if (!existingMockChannel) {
+    await db.insert(infraMsgChannel).values({
+      code: 'mock_default',
+      name: '默认模拟通道',
+      channelType: 'webhook',
+      provider: 'mock',
+      configJson: '',
+      status: 0,
+      remark: '用于本地联调与模板渲染测试，不发送外部网络请求',
+    });
+  }
+
+  const [existingWelcomeTpl] = await db
+    .select({ id: infraMsgTemplate.id })
+    .from(infraMsgTemplate)
+    .where(and(eq(infraMsgTemplate.code, 'demo_welcome'), eq(infraMsgTemplate.deleted, false)))
+    .limit(1);
+  if (!existingWelcomeTpl) {
+    await db.insert(infraMsgTemplate).values({
+      code: 'demo_welcome',
+      name: '欢迎通知模板',
+      channelCode: 'mock_default',
+      subject: '欢迎加入 ${appName}',
+      content: '你好 ${username}，欢迎使用 ${appName} 企业级后台管理系统。',
+      params: ['username', 'appName'],
+      status: 0,
+      remark: '默认示例消息模板',
+    });
+  }
 
   const seededTables = [
     'sys_tenant_package',

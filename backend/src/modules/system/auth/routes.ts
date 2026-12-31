@@ -1,14 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { and, asc, eq, inArray } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { getCurrentTenantId } from '@/framework/context/request-context';
+import { getCurrentTenantId, tLocale } from '@/framework/context/request-context';
 import { db } from '@/framework/database';
 import { ok } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, okSchema } from '@/framework/response/schemas';
 import { authenticate, type JwtAccessPayload, type JwtRefreshPayload } from '@/framework/security/auth';
+import { redisKeys } from '@/framework/security/constants';
 import {
   checkLoginLock,
   clearLoginFailure,
@@ -24,6 +26,7 @@ import {
   storeSession,
   verifyMathCaptcha,
 } from '@/framework/security/session';
+import { unsealSecret, verifyTotpCode } from '@/framework/security/totp';
 import { signFileContentUrl } from '@/framework/storage';
 import { sseManager } from '@/framework/sse/sse-manager';
 import { buildTree } from '@/framework/utils/tree';
@@ -35,22 +38,14 @@ import { sysRoleMenu } from '@/modules/system/role/schema';
 import { sysTenant } from '@/modules/system/tenant/schema';
 import { sysUser } from '@/modules/system/user/schema';
 
-const loginResultSchema = z.object({
+export const loginResultSchema = z.object({
   userId: z.number(),
   accessToken: z.string(),
   refreshToken: z.string(),
   expiresTime: z.number(),
 });
 
-async function isCaptchaEnabled(): Promise<boolean> {
-  const [cfg] = await db
-    .select({ value: infraConfig.value })
-    .from(infraConfig)
-    .where(and(eq(infraConfig.key, 'sys.account.captchaEnabled'), eq(infraConfig.deleted, false)));
-  return cfg?.value === 'true';
-}
-
-async function recordLoginLog(input: {
+export async function recordLoginLog(input: {
   tenantId: number;
   userId: number;
   username: string;
@@ -74,6 +69,87 @@ async function recordLoginLog(input: {
   } catch {
     // non-fatal audit write
   }
+}
+
+export async function issueAuthTokensForUser(
+  app: FastifyInstance,
+  user: { id: number; username: string; nickname: string; tenantId: number; deptId: number },
+  meta: { ip: string; userAgent: string; message?: string }
+): Promise<z.infer<typeof loginResultSchema>> {
+  await loadUserAuthContext(app.redis, user.tenantId, user.id);
+
+  const accessExpiresIn = process.env.JWT_ACCESS_EXPIRES_IN ?? '2h';
+  const refreshExpiresIn = process.env.JWT_REFRESH_EXPIRES_IN ?? '7d';
+  const accessTtl = parseDurationToSeconds(accessExpiresIn, 7200);
+  const refreshTtl = parseDurationToSeconds(refreshExpiresIn, 7 * 86400);
+
+  const accessJti = randomUUID();
+  const refreshJti = randomUUID();
+
+  const accessPayload: JwtAccessPayload = {
+    tokenType: 'access',
+    jti: accessJti,
+    userId: user.id,
+    username: user.username,
+    tenantId: user.tenantId,
+    deptId: user.deptId,
+  };
+  const refreshPayload: JwtRefreshPayload = {
+    tokenType: 'refresh',
+    jti: refreshJti,
+    userId: user.id,
+    tenantId: user.tenantId,
+  };
+
+  const accessToken = app.jwt.sign(accessPayload, { expiresIn: accessExpiresIn });
+  const refreshToken = app.jwt.refresh.sign(refreshPayload, { expiresIn: refreshExpiresIn });
+
+  await storeSession(
+    app.redis,
+    {
+      jti: accessJti,
+      refreshJti,
+      userId: user.id,
+      username: user.username,
+      nickname: user.nickname,
+      tenantId: user.tenantId,
+      deptId: user.deptId,
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+      loginTime: new Date().toISOString(),
+    },
+    accessTtl
+  );
+  await storeRefreshToken(
+    app.redis,
+    refreshJti,
+    { userId: user.id, tenantId: user.tenantId, accessJti },
+    refreshTtl
+  );
+  await recordLoginLog({
+    tenantId: user.tenantId,
+    userId: user.id,
+    username: user.username,
+    result: 0,
+    message: meta.message ?? '登录成功',
+    ip: meta.ip,
+    userAgent: meta.userAgent,
+  });
+
+  return {
+    userId: user.id,
+    accessToken,
+    refreshToken,
+    expiresTime: Date.now() + accessTtl * 1000,
+  };
+}
+
+async function isCaptchaEnabled(): Promise<boolean> {
+  const [cfg] = await db
+    .select({ value: infraConfig.value })
+    .from(infraConfig)
+    .where(and(eq(infraConfig.key, 'sys.account.captchaEnabled'), eq(infraConfig.deleted, false)));
+  return cfg?.value === 'true';
 }
 
 function resolveAuthRateLimitMax(): number {
@@ -124,6 +200,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
           password: z.string().min(1),
           captchaId: z.string().optional(),
           captchaCode: z.string().optional(),
+          totpCode: z.string().trim().max(16).optional(),
         }),
         response: {
           200: okSchema(loginResultSchema),
@@ -132,7 +209,7 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const tenantId = getCurrentTenantId();
-      const { username, password, captchaId, captchaCode } = request.body;
+      const { username, password, captchaId, captchaCode, totpCode } = request.body;
       const ip = request.ip;
       const userAgent = String(request.headers['user-agent'] ?? '');
 
@@ -183,65 +260,76 @@ export const authRoutes: FastifyPluginAsyncZod = async (app) => {
         throw new BizError(1002000006, '该账号已被停用');
       }
 
+      if (user.totpEnabled && user.totpSecret) {
+        if (!totpCode) {
+          throw new BizError(
+            1002000007,
+            tLocale('需要双因素验证码', 'Two-factor authentication code required')
+          );
+        }
+        let plainSecret = '';
+        try {
+          plainSecret = unsealSecret(user.totpSecret);
+        } catch {
+          await recordLoginLog({
+            tenantId,
+            userId: user.id,
+            username,
+            result: 1002000008,
+            message: '双因素密钥异常',
+            ip,
+            userAgent,
+          });
+          throw new BizError(
+            1002000008,
+            tLocale('双因素认证配置异常，请联系管理员', 'Two-factor authentication configuration error')
+          );
+        }
+        const matchedStep = verifyTotpCode(plainSecret, totpCode);
+        if (matchedStep === null) {
+          await recordLoginFailure(app.redis, tenantId, username);
+          await recordLoginLog({
+            tenantId,
+            userId: user.id,
+            username,
+            result: 1002000008,
+            message: '双因素验证码错误',
+            ip,
+            userAgent,
+          });
+          throw new BizError(
+            1002000008,
+            tLocale('双因素验证码错误或已使用', 'Invalid or already used 2FA code')
+          );
+        }
+        const claimed = await app.redis.set(
+          redisKeys.totpUsed(user.id, matchedStep),
+          '1',
+          'EX',
+          90,
+          'NX'
+        );
+        if (!claimed) {
+          await recordLoginFailure(app.redis, tenantId, username);
+          await recordLoginLog({
+            tenantId,
+            userId: user.id,
+            username,
+            result: 1002000008,
+            message: '双因素验证码已被使用',
+            ip,
+            userAgent,
+          });
+          throw new BizError(
+            1002000008,
+            tLocale('双因素验证码错误或已使用', 'Invalid or already used 2FA code')
+          );
+        }
+      }
+
       await clearLoginFailure(app.redis, tenantId, username);
-      await loadUserAuthContext(app.redis, tenantId, user.id);
-
-      const accessExpiresIn = process.env.JWT_ACCESS_EXPIRES_IN ?? '2h';
-      const refreshExpiresIn = process.env.JWT_REFRESH_EXPIRES_IN ?? '7d';
-      const accessTtl = parseDurationToSeconds(accessExpiresIn, 7200);
-      const refreshTtl = parseDurationToSeconds(refreshExpiresIn, 7 * 86400);
-
-      const accessJti = randomUUID();
-      const refreshJti = randomUUID();
-
-      const accessPayload: JwtAccessPayload = {
-        tokenType: 'access',
-        jti: accessJti,
-        userId: user.id,
-        username: user.username,
-        tenantId: user.tenantId,
-        deptId: user.deptId,
-      };
-      const refreshPayload: JwtRefreshPayload = {
-        tokenType: 'refresh',
-        jti: refreshJti,
-        userId: user.id,
-        tenantId: user.tenantId,
-      };
-
-      const accessToken = app.jwt.sign(accessPayload, { expiresIn: accessExpiresIn });
-      const refreshToken = app.jwt.refresh.sign(refreshPayload, { expiresIn: refreshExpiresIn });
-
-      await storeSession(
-        app.redis,
-        {
-          jti: accessJti,
-          refreshJti,
-          userId: user.id,
-          username: user.username,
-          nickname: user.nickname,
-          tenantId: user.tenantId,
-          deptId: user.deptId,
-          ip,
-          userAgent,
-          loginTime: new Date().toISOString(),
-        },
-        accessTtl
-      );
-      await storeRefreshToken(
-        app.redis,
-        refreshJti,
-        { userId: user.id, tenantId: user.tenantId, accessJti },
-        refreshTtl
-      );
-      await recordLoginLog({ tenantId, userId: user.id, username, result: 0, message: '登录成功', ip, userAgent });
-
-      return ok({
-        userId: user.id,
-        accessToken,
-        refreshToken,
-        expiresTime: Date.now() + accessTtl * 1000,
-      });
+      const tokens = await issueAuthTokensForUser(app, user, { ip, userAgent });
+      return ok(tokens);
     }
   );
 

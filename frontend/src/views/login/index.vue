@@ -54,6 +54,17 @@
           </div>
         </el-form-item>
 
+        <el-form-item v-if="totpRequired" :label="t('login.totp')" prop="totpCode">
+          <el-input
+            v-model="form.totpCode"
+            maxlength="6"
+            :placeholder="t('login.totpPlaceholder')"
+            prefix-icon="Key"
+            autocomplete="one-time-code"
+            @keyup.enter="handleLogin"
+          />
+        </el-form-item>
+
         <div class="flex items-center justify-between mb-4">
           <el-checkbox v-model="form.rememberMe">{{ t('login.rememberMe') }}</el-checkbox>
           <el-button v-if="isDev" type="primary" link size="small" @click="fillDevAccount">
@@ -70,11 +81,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
 import {
+  BizApiError,
   getAdminApiSystemAuthCaptcha,
   getAdminApiSystemTenantGetIdByDomain,
   getAdminApiSystemTenantSimpleList,
@@ -101,6 +113,7 @@ const permissionStore = usePermissionStore();
 
 const formRef = ref<FormInstance>();
 const loading = ref(false);
+const totpRequired = ref(false);
 const tenants = ref<TenantOption[]>([{ id: 1, name: '默认租户' }]);
 const captcha = reactive({ enabled: false, captchaId: '', svg: '' });
 
@@ -109,6 +122,7 @@ const form = reactive({
   username: localStorage.getItem('remember.username') || '',
   password: '',
   captchaCode: '',
+  totpCode: '',
   rememberMe: Boolean(localStorage.getItem('remember.username')),
 });
 
@@ -121,6 +135,18 @@ const rules = computed<FormRules>(() => ({
       validator: (_rule, val, cb) => {
         if (captcha.enabled && !String(val || '').trim()) {
           cb(new Error(t('login.ruleCaptcha')));
+        } else {
+          cb();
+        }
+      },
+      trigger: 'blur',
+    },
+  ],
+  totpCode: [
+    {
+      validator: (_rule, val, cb) => {
+        if (totpRequired.value && !/^\d{6}$/.test(String(val || '').trim())) {
+          cb(new Error(t('login.totpPlaceholder')));
         } else {
           cb();
         }
@@ -183,6 +209,7 @@ async function handleLogin() {
           username: form.username.trim(),
           password: form.password,
           ...(captcha.enabled ? { captchaId: captcha.captchaId, captchaCode: form.captchaCode.trim() } : {}),
+          ...(form.totpCode.trim() ? { totpCode: form.totpCode.trim() } : {}),
         },
         { headers: { 'tenant-id': form.tenantId } }
       )
@@ -205,12 +232,26 @@ async function handleLogin() {
       ? route.query.redirect
       : '/dashboard';
     await router.replace(redirect);
-  } catch {
+  } catch (err) {
+    if (err instanceof BizApiError && err.code === 1002000007) {
+      totpRequired.value = true;
+      ElMessage.info(t('login.totpRequiredHint'));
+    }
     if (captcha.enabled) void loadCaptcha();
   } finally {
     loading.value = false;
   }
 }
+
+watch(
+  () => [form.tenantId, form.username],
+  () => {
+    if (totpRequired.value) {
+      totpRequired.value = false;
+      form.totpCode = '';
+    }
+  }
+);
 
 onMounted(() => {
   void loadTenants();

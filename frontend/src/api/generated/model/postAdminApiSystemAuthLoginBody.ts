@@ -12,4 +12,6 @@ export type PostAdminApiSystemAuthLoginBody = {
   password: string;
   captchaId?: string;
   captchaCode?: string;
+  /** @maxLength 16 */
+  totpCode?: string;
 };

@@ -4,6 +4,7 @@ import { configRoutes } from '@/modules/infra/config/routes';
 import { fileRoutes } from '@/modules/infra/file/routes';
 import { jobRoutes } from '@/modules/infra/job/routes';
 import { logRoutes } from '@/modules/infra/log/routes';
+import { messageRoutes } from '@/modules/infra/message/routes';
 import { monitorRoutes } from '@/modules/infra/monitor/routes';
 import { authRoutes } from '@/modules/system/auth/routes';
 import { deptRoutes } from '@/modules/system/dept/routes';
@@ -41,4 +42,5 @@ export const APP_MODULES: readonly AppModuleDefinition[] = [
   { name: 'infra.job', prefix: '/admin-api/infra/job', routes: jobRoutes },
   { name: 'infra.monitor', prefix: '/admin-api/infra/monitor', routes: monitorRoutes },
   { name: 'infra.codegen', prefix: '/admin-api/infra/codegen', routes: codegenRoutes },
+  { name: 'infra.message', prefix: '/admin-api/infra/message', routes: messageRoutes },
 ] as const;

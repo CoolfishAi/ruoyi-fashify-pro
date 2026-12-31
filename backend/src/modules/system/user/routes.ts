@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import { and, count, desc, eq, ilike, inArray } from 'drizzle-orm';
 import type { FastifyPluginAsyncZod } from 'fastify-type-provider-zod';
 import { z } from 'zod';
-import { getCurrentTenantId } from '@/framework/context/request-context';
+import { getCurrentTenantId, tLocale } from '@/framework/context/request-context';
 import { db } from '@/framework/database';
 import {
   auditCreateFields,
@@ -16,7 +16,7 @@ import { ok, pageResult } from '@/framework/response';
 import { BizError } from '@/framework/response/error-handler';
 import { booleanOkSchema, idOkSchema, okSchema, pageSchema, toIso } from '@/framework/response/schemas';
 import { authenticate, requirePermission } from '@/framework/security/auth';
-import { PLATFORM_TENANT_ID, SUPER_ADMIN_ROLE_CODE } from '@/framework/security/constants';
+import { PLATFORM_TENANT_ID, redisKeys, SUPER_ADMIN_ROLE_CODE } from '@/framework/security/constants';
 import {
   assertDataScopeWithinCaller,
   buildDataScopeSql,
@@ -29,6 +29,13 @@ import {
   invalidateUserPermCache,
   revokeAllUserSessions,
 } from '@/framework/security/session';
+import {
+  buildOtpAuthUri,
+  generateTotpSecret,
+  sealSecret,
+  unsealSecret,
+  verifyTotpCode,
+} from '@/framework/security/totp';
 import {
   extractFileContentPath,
   getStorageDriver,
@@ -424,6 +431,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
               mobile: z.string(),
               email: z.string(),
               avatar: z.string(),
+              totpEnabled: z.boolean(),
               roles: z.array(z.string()),
               createTime: z.string(),
             })
@@ -452,9 +460,155 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
         mobile: user.mobile,
         email: user.email,
         avatar: signFileContentUrl(user.avatar, authUser.tenantId),
+        totpEnabled: user.totpEnabled,
         roles: authUser.roles,
         createTime: toIso(user.createTime),
       });
+    }
+  );
+
+  app.post(
+    '/profile/totp/setup',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['个人中心'],
+        response: {
+          200: okSchema(
+            z.object({
+              secret: z.string(),
+              otpauthUrl: z.string(),
+            })
+          ),
+        },
+      },
+    },
+    async (request) => {
+      const authUser = request.authUser!;
+      const [user] = await db
+        .select({ id: sysUser.id, username: sysUser.username, totpEnabled: sysUser.totpEnabled })
+        .from(sysUser)
+        .where(and(eq(sysUser.id, authUser.userId), eq(sysUser.tenantId, authUser.tenantId), eq(sysUser.deleted, false)));
+      if (!user) throw new BizError(404, '用户不存在', 404);
+      if (user.totpEnabled) {
+        throw new BizError(400, tLocale('已开启双因素认证，请先关闭后再重新配置', 'Two-factor authentication is already enabled'));
+      }
+
+      const secret = generateTotpSecret();
+      await app.redis.set(redisKeys.totpSetup(authUser.userId), sealSecret(secret), 'EX', 600);
+      const otpauthUrl = buildOtpAuthUri({
+        issuer: 'RuoYi-Fastify-Pro',
+        accountName: `${user.username}@tenant-${authUser.tenantId}`,
+        secret,
+      });
+
+      return ok({ secret, otpauthUrl });
+    }
+  );
+
+  app.post(
+    '/profile/totp/enable',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['个人中心'],
+        body: z.object({
+          code: z.string().trim().regex(/^\d{6}$/, '请输入 6 位数字验证码'),
+        }),
+        response: { 200: booleanOkSchema },
+      },
+    },
+    async (request) => {
+      const authUser = request.authUser!;
+      const sealedTemp = await app.redis.get(redisKeys.totpSetup(authUser.userId));
+      if (!sealedTemp) {
+        throw new BizError(400, tLocale('双因素配置已过期，请重新生成密钥', '2FA setup expired, please start again'));
+      }
+      const secret = unsealSecret(sealedTemp);
+      const matchedStep = verifyTotpCode(secret, request.body.code);
+      if (matchedStep === null) {
+        throw new BizError(400, tLocale('验证码错误，请检查验证器时间同步', 'Invalid 2FA verification code'));
+      }
+      const claimed = await app.redis.set(
+        redisKeys.totpUsed(authUser.userId, matchedStep),
+        '1',
+        'EX',
+        90,
+        'NX'
+      );
+      if (!claimed) {
+        throw new BizError(400, tLocale('验证码已使用，请等待下一周期', '2FA code already used'));
+      }
+
+      await db
+        .update(sysUser)
+        .set({
+          totpEnabled: true,
+          totpSecret: sealSecret(secret),
+          ...auditUpdateFields(),
+        })
+        .where(and(eq(sysUser.id, authUser.userId), eq(sysUser.tenantId, authUser.tenantId), eq(sysUser.deleted, false)));
+      await app.redis.del(redisKeys.totpSetup(authUser.userId));
+      return ok(true);
+    }
+  );
+
+  app.post(
+    '/profile/totp/disable',
+    {
+      preHandler: [authenticate],
+      schema: {
+        tags: ['个人中心'],
+        body: z.object({
+          password: z.string().min(1),
+          code: z.string().trim().regex(/^\d{6}$/, '请输入 6 位数字验证码'),
+        }),
+        response: { 200: booleanOkSchema },
+      },
+    },
+    async (request) => {
+      const authUser = request.authUser!;
+      const [user] = await db
+        .select({
+          id: sysUser.id,
+          password: sysUser.password,
+          totpEnabled: sysUser.totpEnabled,
+          totpSecret: sysUser.totpSecret,
+        })
+        .from(sysUser)
+        .where(and(eq(sysUser.id, authUser.userId), eq(sysUser.tenantId, authUser.tenantId), eq(sysUser.deleted, false)));
+      if (!user) throw new BizError(404, '用户不存在', 404);
+      if (!user.totpEnabled || !user.totpSecret) {
+        throw new BizError(400, tLocale('尚未开启双因素认证', 'Two-factor authentication is not enabled'));
+      }
+      const pwdValid = await bcrypt.compare(request.body.password, user.password);
+      if (!pwdValid) {
+        throw new BizError(400, tLocale('登录密码不正确', 'Invalid password'));
+      }
+      const matchedStep = verifyTotpCode(unsealSecret(user.totpSecret), request.body.code);
+      if (matchedStep === null) {
+        throw new BizError(400, tLocale('双因素验证码错误', 'Invalid 2FA verification code'));
+      }
+      const claimed = await app.redis.set(
+        redisKeys.totpUsed(authUser.userId, matchedStep),
+        '1',
+        'EX',
+        90,
+        'NX'
+      );
+      if (!claimed) {
+        throw new BizError(400, tLocale('双因素验证码已使用，请等待下一周期', '2FA code already used'));
+      }
+
+      await db
+        .update(sysUser)
+        .set({
+          totpEnabled: false,
+          totpSecret: '',
+          ...auditUpdateFields(),
+        })
+        .where(eq(sysUser.id, user.id));
+      return ok(true);
     }
   );
 

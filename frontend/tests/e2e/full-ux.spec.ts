@@ -58,12 +58,34 @@ test.describe('Full UX: Command Palette, TagsView, File Space, Profile & Module 
     await page.locator('.el-popconfirm').getByRole('button', { name: /确|OK|Yes/i }).click();
     await expect(page.getByText('删除成功')).toBeVisible();
 
-    // 4. Profile page renders cleanly
+    // 4. Profile page renders cleanly including 2FA security tab
     await page.goto('/user/profile');
     await expect(page.locator('main').getByText('基本资料')).toBeVisible();
     await expect(page.locator('main').getByText('修改密码')).toBeVisible();
+    await expect(page.locator('main').getByText('双因素认证 (2FA)')).toBeVisible();
+    await page.locator('main').getByText('双因素认证 (2FA)').click();
+    await expect(page.locator('main').getByText('双因素认证 (TOTP 2FA)')).toBeVisible();
 
-    // 5. Smoke-verify remaining admin & infra views against main-pane content
+    // 5. Message Channel: channels, templates, live mock test-send, and log detail drawer
+    await page.goto('/infra/message');
+    await expect(page.locator('main').getByText('默认模拟通道')).toBeVisible();
+    await page.locator('main').getByRole('tab', { name: '消息模板' }).click();
+    await expect(page.locator('main').getByText('demo_welcome')).toBeVisible();
+    const msgRecipient = `e2e-${Date.now().toString(36)}@example.com`;
+    await page.locator('tr', { hasText: 'demo_welcome' }).getByRole('button', { name: '测试发送' }).click();
+    const sendDialog = page.locator('.el-dialog', { hasText: '测试发送消息' });
+    await expect(sendDialog).toBeVisible();
+    await sendDialog.getByPlaceholder('邮箱 / 手机号 / Webhook 标识').fill(msgRecipient);
+    await sendDialog.getByPlaceholder('请输入 username').fill('Tester');
+    await sendDialog.getByPlaceholder('请输入 appName').fill('RuoYi');
+    await sendDialog.getByRole('button', { name: '立即发送' }).click();
+    await expect(page.getByText('消息已发送并写入日志')).toBeVisible();
+    await expect(page.locator('main').getByText(msgRecipient)).toBeVisible();
+    await page.locator('tr', { hasText: msgRecipient }).getByRole('button', { name: '查看' }).click();
+    await expect(page.getByText('发送日志详情')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // 6. Smoke-verify remaining admin & infra views against main-pane content
     const remainingRoutes: Array<{ path: string; expectText: string }> = [
       { path: '/system/menu', expectText: '/system/user' },
       { path: '/system/tenant', expectText: '默认租户' },

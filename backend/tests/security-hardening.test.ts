@@ -1,12 +1,15 @@
 import 'dotenv/config';
+import { createHmac } from 'node:crypto';
+import { createServer, type Server } from 'node:http';
 import { inflateRawSync } from 'node:zlib';
-import { eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { buildApp, resolveTrustProxy } from '@/app';
 import { db } from '@/framework/database';
 import { exportToExcelBuffer, parseExcelBuffer } from '@/framework/excel';
 import { DATA_SCOPE, redisKeys } from '@/framework/security/constants';
+import { generateTotpCode } from '@/framework/security/totp';
 import { getStorageDriver } from '@/framework/storage';
 import { infraCodegenColumn, infraCodegenTable } from '@/modules/infra/codegen/schema';
 import { infraConfig } from '@/modules/infra/config/schema';
@@ -14,6 +17,7 @@ import { infraFile } from '@/modules/infra/file/schema';
 import { jobScheduler } from '@/modules/infra/job/scheduler';
 import { infraJob, infraJobLog } from '@/modules/infra/job/schema';
 import { infraLoginLog, infraOperateLog } from '@/modules/infra/log/schema';
+import { infraMsgChannel, infraMsgLog, infraMsgTemplate } from '@/modules/infra/message/schema';
 import { sysDept } from '@/modules/system/dept/schema';
 import { sysDictData, sysDictType } from '@/modules/system/dict/schema';
 import { sysMenu } from '@/modules/system/menu/schema';
@@ -1892,6 +1896,336 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
         await db.delete(sysDept).where(eq(sysDept.tenantId, domainTenantId));
         await db.delete(sysTenant).where(eq(sysTenant.id, domainTenantId));
         await app.redis.del(redisKeys.tenantDomain(customHost), redisKeys.tenantUsers(domainTenantId));
+      }
+    }
+  });
+
+  it('enforces RFC 6238 TOTP 2FA with replay protection and signed webhook message dispatch with log retention', async () => {
+    const totpUsername = `totp_u_${suffix}`;
+    const webhookSecret = `whsec_${suffix}`;
+    const channelCode = `wh_chan_${suffix}`;
+    const templateCode = `wh_tpl_${suffix}`;
+
+    let totpUserId = 0;
+    let msgChannelId = 0;
+    let msgTemplateId = 0;
+    let msgLogId = 0;
+    let cleanupJobId = 0;
+    let mockServer: Server | null = null;
+    let lastWebhookSig = '';
+    let lastWebhookBody = '';
+
+    try {
+      // Spin up local loopback server simulating a Webhook receiver
+      mockServer = createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const rawBody = Buffer.concat(chunks).toString('utf8');
+          if (req.method === 'POST' && req.url === '/webhook') {
+            lastWebhookBody = rawBody;
+            lastWebhookSig = String(req.headers['x-ruoyi-signature'] ?? '');
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true }));
+            return;
+          }
+          res.writeHead(404);
+          res.end('not found');
+        });
+      });
+
+      const baseUrl = await new Promise<string>((resolve) => {
+        mockServer!.listen(0, '127.0.0.1', () => {
+          const addr = mockServer!.address();
+          const port = typeof addr === 'object' && addr ? addr.port : 0;
+          resolve(`http://127.0.0.1:${port}`);
+        });
+      });
+
+      // 1. Create dedicated user for TOTP 2FA flow
+      const createUserRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/user/create',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: {
+          username: totpUsername,
+          password: 'Password123',
+          nickname: 'TOTP Tester',
+          deptId: 1,
+          status: 0,
+          roleIds: [2],
+        },
+      });
+      expect(createUserRes.statusCode).toBe(200);
+      totpUserId = createUserRes.json().data.id as number;
+
+      const userLogin1 = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { 'tenant-id': '1' },
+        payload: { username: totpUsername, password: 'Password123' },
+      });
+      expect(userLogin1.statusCode).toBe(200);
+      const userToken = userLogin1.json().data.accessToken as string;
+
+      // Setup TOTP
+      const setupRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/user/profile/totp/setup',
+        headers: { Authorization: `Bearer ${userToken}` },
+      });
+      expect(setupRes.statusCode).toBe(200);
+      const { secret, otpauthUrl } = setupRes.json().data as { secret: string; otpauthUrl: string };
+      expect(secret.length).toBeGreaterThanOrEqual(24);
+      expect(otpauthUrl).toContain('otpauth://totp/');
+      const redisTemp = await app.redis.get(redisKeys.totpSetup(totpUserId));
+      expect(redisTemp?.startsWith('v1:')).toBe(true);
+      expect(redisTemp).not.toContain(secret);
+
+      // Invalid 6-digit code rejected
+      const badEnable = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/user/profile/totp/enable',
+        headers: { Authorization: `Bearer ${userToken}` },
+        payload: { code: '000000' },
+      });
+      expect(badEnable.json().code).toBe(400);
+
+      // Enable with previous time-step (-30s, inside ±1 window) so current step stays free for login
+      const nowMs = Date.now();
+      const enableCode = generateTotpCode(secret, nowMs - 30_000);
+      const enableRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/user/profile/totp/enable',
+        headers: { Authorization: `Bearer ${userToken}` },
+        payload: { code: enableCode },
+      });
+      expect(enableRes.statusCode).toBe(200);
+      expect(enableRes.json().code).toBe(0);
+
+      const [dbUserAfterEnable] = await db.select().from(sysUser).where(eq(sysUser.id, totpUserId));
+      expect(dbUserAfterEnable.totpEnabled).toBe(true);
+      expect(dbUserAfterEnable.totpSecret.startsWith('v1:')).toBe(true);
+      expect(dbUserAfterEnable.totpSecret).not.toContain(secret);
+
+      // Verify operate log redacted TOTP verification code
+      const [totpAudit] = await db
+        .select()
+        .from(infraOperateLog)
+        .where(
+          and(
+            eq(infraOperateLog.userId, totpUserId),
+            eq(infraOperateLog.url, '/admin-api/system/user/profile/totp/enable')
+          )
+        )
+        .orderBy(desc(infraOperateLog.id))
+        .limit(1);
+      expect(totpAudit?.detail).not.toContain(enableCode);
+
+      // Login without totpCode returns 1002000007
+      const loginNeedTotp = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { 'tenant-id': '1' },
+        payload: { username: totpUsername, password: 'Password123' },
+      });
+      expect(loginNeedTotp.json().code).toBe(1002000007);
+
+      // Login with wrong totpCode returns 1002000008
+      const loginBadTotp = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { 'tenant-id': '1' },
+        payload: { username: totpUsername, password: 'Password123', totpCode: '999999' },
+      });
+      expect(loginBadTotp.json().code).toBe(1002000008);
+
+      // Login with valid current-step TOTP code succeeds
+      const loginCode = generateTotpCode(secret, nowMs);
+      const loginOkTotp = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { 'tenant-id': '1' },
+        payload: { username: totpUsername, password: 'Password123', totpCode: loginCode },
+      });
+      expect(loginOkTotp.json().code).toBe(0);
+      expect(loginOkTotp.json().data.accessToken).toBeTruthy();
+
+      // Immediate replay of same TOTP code is blocked with 1002000008
+      const loginReplay = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/auth/login',
+        headers: { 'tenant-id': '1' },
+        payload: { username: totpUsername, password: 'Password123', totpCode: loginCode },
+      });
+      expect(loginReplay.json().code).toBe(1002000008);
+
+      // Disable TOTP using next time-step (+30s, inside ±1 window)
+      const disableCode = generateTotpCode(secret, nowMs + 30_000);
+      const disableRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/system/user/profile/totp/disable',
+        headers: { Authorization: `Bearer ${userToken}` },
+        payload: { password: 'Password123', code: disableCode },
+      });
+      expect(disableRes.json().code).toBe(0);
+
+      const profileAfterDisable = await app.inject({
+        method: 'GET',
+        url: '/admin-api/system/user/profile',
+        headers: { Authorization: `Bearer ${userToken}` },
+      });
+      expect(profileAfterDisable.json().data.totpEnabled).toBe(false);
+
+      // 2. Unified message channel CRUD, platform-admin guard, secret masking & preservation, signed webhook dispatch, and log retention
+      const nonAdminCreateChan = await app.inject({
+        method: 'POST',
+        url: '/admin-api/infra/message/channel/create',
+        headers: { Authorization: `Bearer ${userToken}` },
+        payload: {
+          code: channelCode,
+          name: 'Unauthorized Channel',
+          channelType: 'webhook',
+          provider: 'webhook',
+          configJson: JSON.stringify({ url: `${baseUrl}/webhook` }),
+        },
+      });
+      expect(nonAdminCreateChan.statusCode).toBe(403);
+
+      const createChanRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/infra/message/channel/create',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: {
+          code: channelCode,
+          name: 'Loopback Webhook',
+          channelType: 'webhook',
+          provider: 'webhook',
+          configJson: JSON.stringify({ url: `${baseUrl}/webhook`, secret: webhookSecret }),
+          status: 0,
+        },
+      });
+      expect(createChanRes.statusCode).toBe(200);
+      msgChannelId = createChanRes.json().data.id as number;
+
+      const chanPageRes = await app.inject({
+        method: 'GET',
+        url: `/admin-api/infra/message/channel/page?code=${channelCode}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const chanRow = (chanPageRes.json().data.list as Array<{ id: number; hasConfig: boolean; configJson: string }>)[0];
+      expect(chanRow.hasConfig).toBe(true);
+      expect(chanRow.configJson).toBe('******');
+
+      // Blank configJson on update preserves existing sealed webhook secret
+      const updateChanRes = await app.inject({
+        method: 'PUT',
+        url: '/admin-api/infra/message/channel/update',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: {
+          id: msgChannelId,
+          name: 'Loopback Webhook Updated',
+          channelType: 'webhook',
+          provider: 'webhook',
+          status: 0,
+        },
+      });
+      expect(updateChanRes.statusCode).toBe(200);
+
+      const createTplRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/infra/message/template/create',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: {
+          code: templateCode,
+          name: 'Service Alert',
+          channelCode,
+          subject: 'Alert ${env}',
+          content: 'Service ${svc} reported an event',
+          status: 0,
+        },
+      });
+      expect(createTplRes.statusCode).toBe(200);
+      msgTemplateId = createTplRes.json().data.id as number;
+
+      // Missing required parameter rejected
+      const missingParamRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/infra/message/send',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: {
+          templateCode,
+          recipient: 'ops@example.com',
+          params: { env: 'prod' },
+        },
+      });
+      expect(missingParamRes.json().code).toBe(400);
+
+      // Valid send dispatches signed webhook and writes infra_msg_log
+      const sendRes = await app.inject({
+        method: 'POST',
+        url: '/admin-api/infra/message/send',
+        headers: { Authorization: `Bearer ${adminToken}` },
+        payload: {
+          templateCode,
+          recipient: 'ops@example.com',
+          params: { env: 'prod', svc: 'gateway' },
+        },
+      });
+      expect(sendRes.statusCode).toBe(200);
+      const sendData = sendRes.json().data as { logId: number; status: number; subject: string; content: string };
+      expect(sendData.status).toBe(0);
+      expect(sendData.subject).toBe('Alert prod');
+      expect(sendData.content).toBe('Service gateway reported an event');
+      msgLogId = sendData.logId;
+
+      const expectedSig = `sha256=${createHmac('sha256', webhookSecret).update(lastWebhookBody).digest('hex')}`;
+      expect(lastWebhookSig).toBe(expectedSig);
+
+      const logPageRes = await app.inject({
+        method: 'GET',
+        url: `/admin-api/infra/message/log/page?templateCode=${templateCode}`,
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      expect(logPageRes.statusCode).toBe(200);
+      expect((logPageRes.json().data.list as Array<{ id: number }>).some((row) => row.id === msgLogId)).toBe(true);
+
+      // Verify cleanExpiredLogs removes aged infra_msg_log rows
+      const oldDate = new Date(Date.now() - 45 * 86400 * 1000);
+      await db.update(infraMsgLog).set({ createTime: oldDate }).where(eq(infraMsgLog.id, msgLogId));
+      const [jobRow] = await db
+        .insert(infraJob)
+        .values({
+          name: `CleanMsgLog_${suffix}`,
+          handlerName: 'cleanExpiredLogs',
+          handlerParam: '{"retentionDays":30}',
+          cronExpression: '0 0 3 * * *',
+          status: 1,
+        })
+        .returning({ id: infraJob.id });
+      cleanupJobId = jobRow.id;
+      const jobRun = await jobScheduler.executeOnce(cleanupJobId, app.redis);
+      expect(jobRun.status).toBe(0);
+      expect(jobRun.result).toContain('message logs');
+      const remainingMsgLog = await db.select({ id: infraMsgLog.id }).from(infraMsgLog).where(eq(infraMsgLog.id, msgLogId));
+      expect(remainingMsgLog.length).toBe(0);
+    } finally {
+      if (mockServer) {
+        await new Promise<void>((resolve) => mockServer!.close(() => resolve()));
+      }
+      if (cleanupJobId) {
+        await db.delete(infraJobLog).where(eq(infraJobLog.jobId, cleanupJobId));
+        await db.delete(infraJob).where(eq(infraJob.id, cleanupJobId));
+      }
+      if (msgLogId) await db.delete(infraMsgLog).where(eq(infraMsgLog.id, msgLogId));
+      if (msgTemplateId) await db.delete(infraMsgTemplate).where(eq(infraMsgTemplate.id, msgTemplateId));
+      if (msgChannelId) await db.delete(infraMsgChannel).where(eq(infraMsgChannel.id, msgChannelId));
+      if (totpUserId) {
+        await db.delete(sysUserRole).where(eq(sysUserRole.userId, totpUserId));
+        await db.delete(infraOperateLog).where(eq(infraOperateLog.userId, totpUserId));
+        await db.delete(infraLoginLog).where(eq(infraLoginLog.userId, totpUserId));
+        await db.delete(sysUser).where(eq(sysUser.id, totpUserId));
+        await app.redis.del(redisKeys.totpSetup(totpUserId));
       }
     }
   });

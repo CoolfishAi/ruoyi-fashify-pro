@@ -17,6 +17,7 @@ export type GetAdminApiSystemUserProfile200Data = {
   mobile: string;
   email: string;
   avatar: string;
+  totpEnabled: boolean;
   roles: string[];
   createTime: string;
 } | null;

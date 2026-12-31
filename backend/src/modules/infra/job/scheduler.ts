@@ -5,6 +5,7 @@ import type Redis from 'ioredis';
 import { db } from '@/framework/database';
 import { redisKeys } from '@/framework/security/constants';
 import { infraLoginLog, infraOperateLog } from '@/modules/infra/log/schema';
+import { infraMsgLog } from '@/modules/infra/message/schema';
 import { infraJob, infraJobLog } from './schema';
 
 export type JobHandlerFn = (param: string, redis: Redis, signal?: AbortSignal) => Promise<string>;
@@ -136,7 +137,19 @@ const JOB_HANDLERS: Record<string, { label: string; fn: JobHandlerFn }> = {
           return res.rowCount ?? ids.length;
         }
       );
-      return `Cleaned ${opRemoved} operate logs, ${loginRemoved} login logs, ${jobRemoved} job logs older than ${retentionDays} days`;
+      const msgRemoved = await deleteBatches(
+        () =>
+          db
+            .select({ id: infraMsgLog.id })
+            .from(infraMsgLog)
+            .where(lt(infraMsgLog.createTime, cutoff))
+            .limit(CLEANUP_BATCH_SIZE),
+        async (ids) => {
+          const res = await db.delete(infraMsgLog).where(inArray(infraMsgLog.id, ids));
+          return res.rowCount ?? ids.length;
+        }
+      );
+      return `Cleaned ${opRemoved} operate logs, ${loginRemoved} login logs, ${jobRemoved} job logs, ${msgRemoved} message logs older than ${retentionDays} days`;
     },
   },
   pingRedis: {

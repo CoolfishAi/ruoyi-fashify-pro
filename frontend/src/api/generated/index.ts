@@ -11,6 +11,7 @@ export * from './审计日志/审计日志.ts';
 export * from './通知公告/通知公告.ts';
 export * from './文件空间/文件空间.ts';
 export * from './系统监控/系统监控.ts';
+export * from './消息通道/消息通道.ts';
 export * from './用户管理/用户管理.ts';
 export * from './在线用户/在线用户.ts';
 export * from './站内通知/站内通知.ts';

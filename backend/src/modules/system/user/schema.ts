@@ -1,4 +1,4 @@
-import { index, integer, pgTable, serial, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
+import { boolean, index, integer, pgTable, serial, uniqueIndex, varchar } from 'drizzle-orm/pg-core';
 import { tenantColumns } from '@/framework/database/base-columns';
 
 export const sysUser = pgTable(
@@ -12,6 +12,8 @@ export const sysUser = pgTable(
     mobile: varchar('mobile', { length: 32 }).default('').notNull(),
     email: varchar('email', { length: 128 }).default('').notNull(),
     avatar: varchar('avatar', { length: 512 }).default('').notNull(),
+    totpEnabled: boolean('totp_enabled').default(false).notNull(),
+    totpSecret: varchar('totp_secret', { length: 255 }).default('').notNull(),
     status: integer('status').default(0).notNull(),
     remark: varchar('remark', { length: 500 }).default('').notNull(),
     ...tenantColumns,

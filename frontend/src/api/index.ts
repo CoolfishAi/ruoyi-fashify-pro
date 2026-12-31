@@ -17,6 +17,8 @@ export * from './generated/文件空间/文件空间';
 export * from './generated/定时任务/定时任务';
 export * from './generated/系统监控/系统监控';
 export * from './generated/代码生成/代码生成';
+export * from './generated/消息通道/消息通道';
+export { BizApiError } from '@/utils/request';
 
 export async function unwrapApi<T>(promise: Promise<{ data: T | null }>): Promise<T> {
   const res = await promise;

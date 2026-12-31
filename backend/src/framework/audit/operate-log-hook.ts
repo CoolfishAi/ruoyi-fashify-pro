@@ -15,6 +15,9 @@ const SENSITIVE_KEYS = new Set([
   'cookie',
   'captchacode',
   'secret',
+  'totpsecret',
+  'totpcode',
+  'configjson',
 ]);
 
 function isSensitiveKey(key: string): boolean {
@@ -82,8 +85,14 @@ export function registerOperateLogHook(app: FastifyInstance) {
     const duration = request.requestStartTime ? Date.now() - request.requestStartTime : 0;
     const authUser = request.authUser;
     const tenantId = authUser?.tenantId ?? 1;
-    // Config mutations may carry hidden secrets (visible: false) in body.value
-    const extraRedacted = url.startsWith('/admin-api/infra/config/') ? new Set(['value']) : undefined;
+    // Config mutations may carry hidden secrets (visible: false) in body.value;
+    // TOTP endpoints carry short-lived verification codes.
+    let extraRedacted: Set<string> | undefined;
+    if (url.startsWith('/admin-api/infra/config/')) {
+      extraRedacted = new Set(['value']);
+    } else if (url.startsWith('/admin-api/system/user/profile/totp/')) {
+      extraRedacted = new Set(['code']);
+    }
     const resultCode = request.bizErrorCode ?? (reply.statusCode >= 400 ? reply.statusCode : 0);
 
     try {

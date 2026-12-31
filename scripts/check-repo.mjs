@@ -235,6 +235,7 @@ function checkRedisKeysAndHardDeletes() {
     'infraOperateLog',
     'infraLoginLog',
     'infraJobLog',
+    'infraMsgLog',
   ]);
   const moduleFiles = walkFiles('backend/src/modules', (p) => p.endsWith('.ts'));
   for (const file of moduleFiles) {

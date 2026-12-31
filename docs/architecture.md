@@ -25,6 +25,7 @@ The repository holds two standalone pnpm packages (`backend/` and `frontend/`). 
 | infra | `infra.job` | `/admin-api/infra/job` | `backend/src/modules/infra/job/schema.ts` |
 | infra | `infra.monitor` | `/admin-api/infra/monitor` | None |
 | infra | `infra.codegen` | `/admin-api/infra/codegen` | `backend/src/modules/infra/codegen/schema.ts` |
+| infra | `infra.message` | `/admin-api/infra/message` | `backend/src/modules/infra/message/schema.ts` |
 
 ## 2. Backend request lifecycle
 
@@ -58,6 +59,7 @@ All module schema files are re-exported in `backend/src/framework/database/schem
 | `infra_file` | `modules/infra/file/schema.ts` | Soft | None |
 | `infra_operate_log` | `modules/infra/log/schema.ts` | Batched retention cleanup (`job/scheduler.ts`) | None |
 | `infra_login_log` | `modules/infra/log/schema.ts` | Batched retention cleanup (`job/scheduler.ts`) | None |
+| `infra_msg_log` | `modules/infra/message/schema.ts` | Batched retention cleanup (`job/scheduler.ts`) | None |
 
 ### Tenant-scoped join tables (explicit `tenantId`, no `deleted` column)
 
@@ -83,10 +85,12 @@ Query and delete using explicit `eq(table.tenantId, tenantId)` inside replacemen
 | `infra_job_log` | `modules/infra/job/schema.ts` | Written by `jobScheduler`, batched retention cleanup, reads guarded by `requirePlatformAdmin()` | None |
 | `infra_codegen_table` | `modules/infra/codegen/schema.ts` | `requirePlatformAdmin()` (soft delete) | `uq_infra_codegen_table_name (table_name) WHERE deleted = false` |
 | `infra_codegen_column` | `modules/infra/codegen/schema.ts` | `requirePlatformAdmin()` (soft delete) | None |
+| `infra_msg_channel` | `modules/infra/message/schema.ts` | `requirePlatformAdmin()` (soft delete) | `uq_infra_msg_channel_code (code) WHERE deleted = false` |
+| `infra_msg_template` | `modules/infra/message/schema.ts` | `requirePlatformAdmin()` (soft delete) | `uq_infra_msg_template_code (code) WHERE deleted = false` |
 
 Non-table platform-only endpoints also guard with `requirePlatformAdmin()`: `/admin-api/infra/codegen/*`, `/admin-api/infra/monitor/{server,redis}`, and `POST /admin-api/system/dict/refresh-cache`.
 
-All unique indexes above except `uq_infra_codegen_table_name` (partial index `WHERE deleted = false` so soft-deleted codegen configs can be re-imported) are full indexes without `WHERE deleted = false`. Soft-deleted rows still reserve unique values on those full indexes.
+All unique indexes above except the three partial indexes (`uq_infra_codegen_table_name`, `uq_infra_msg_channel_code`, `uq_infra_msg_template_code`, which filter `WHERE deleted = false` so soft-deleted configs can be recreated) are full indexes without `WHERE deleted = false`. Soft-deleted rows still reserve unique values on those full indexes.
 
 ## 4. Five-level data scope flow
 
@@ -127,6 +131,8 @@ All keys live in `redisKeys` inside `backend/src/framework/security/constants.ts
 | `ruoyi:dict:<dictType>` | Cached dict data list | 600s | Dict type or dict data mutation: `redis.del(dictCache(type))` or `invalidateByPattern(redisKeys.dictPattern())` |
 | `ruoyi:login_fail:<tenantId>:<username>` | Consecutive password failure counter | 900s (locks at 5) | Successful login (`clearLoginFailure`) |
 | `ruoyi:captcha:<id>` | Math SVG captcha answer | 120s | Atomic `GETDEL` on verification |
+| `ruoyi:totp_setup:<userId>` | Sealed temporary RFC 6238 TOTP secret during 2FA enrollment | 600s | Deleted after `POST /system/user/profile/totp/enable` |
+| `ruoyi:totp_used:<userId>:<step>` | Consumed TOTP time-step counter preventing replay within window | 90s | Atomic `SET NX EX 90` on enable, login, and disable |
 | `ruoyi:sse_ticket:<ticket>` | One-time SSE handshake identity | 30s | Atomic `GETDEL` on `GET /sse` handshake |
 | `ruoyi:job_lock:<jobId>` | Distributed cron execution lock (`NX`, renewed by watchdog every TTL/3) | 60s (renewed) | Compare-and-delete Lua release after run or execution timeout |
 | `ruoyi:job_tick:<jobId>:<sec>` | Per-second cron tick idempotency key (`NX`) | 10s | Prevents multi-replica duplicate runs on fast jobs |
@@ -145,7 +151,10 @@ All keys live in `redisKeys` inside `backend/src/framework/security/constants.ts
   - `1002000004` login locked after repeated failures
   - `1002000005` missing or invalid captcha
   - `1002000006` user account disabled
+  - `1002000007` two-factor authentication (TOTP) code required
+  - `1002000008` invalid or already used two-factor (TOTP) code
 - `globalErrorHandler` translates Zod validation errors to HTTP `400`, PostgreSQL `23505` (unique conflict) to HTTP `409`, PostgreSQL `23503` (foreign key) and `22P02` (invalid syntax) to HTTP `400`, and rate limit rejections to HTTP `429`.
+- Secret sealing (`backend/src/framework/security/totp.ts`) encrypts `sys_user.totp_secret` and `infra_msg_channel.config_json` at rest with AES-256-GCM (key derived via HMAC-SHA256 from `FILE_SIGNING_SECRET` or `JWT_ACCESS_SECRET`), masks secrets as `'******'` in admin list APIs, and preserves existing sealed secrets when edit payloads omit them.
 - File endpoints (`backend/src/modules/infra/file/routes.ts` and `backend/src/framework/storage/index.ts`) require `infra:file:create` for uploads (self-avatar upload uses `/admin-api/system/user/profile/avatar`). Returned file URLs carry tenant-scoped HMAC-SHA256 signatures (`tid`, `exp`, `sig` via `FILE_SIGNING_SECRET` or `JWT_ACCESS_SECRET`). Content downloads verify either a valid tenant signature or authenticated tenant match, enforce `deleted = false`, and emit `Cache-Control: private`, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox`, and RFC 5987 `Content-Disposition: attachment` for active MIME types.
 - Hidden configs (`infra_config.visible = false`) redact values in read responses and audit logs, preserve existing secrets when updated without a new value, and require an explicit non-empty value when changing `visible` from `false` to `true`.
 - Platform admin retention (`backend/src/modules/system/user/routes.ts`) locks tenant `1` writes so the last active `super_admin` cannot be disabled, deleted, or stripped of `super_admin`.

@@ -12,6 +12,16 @@ export interface PageData<T = unknown> {
   total: number;
 }
 
+export class BizApiError extends Error {
+  constructor(
+    public readonly code: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'BizApiError';
+  }
+}
+
 const baseURL = import.meta.env.VITE_API_BASE_URL || '/admin-api';
 
 const rawClient = axios.create({
@@ -152,8 +162,10 @@ rawClient.interceptors.response.use(
     const payload = response.data as ApiEnvelope<unknown>;
     if (payload && typeof payload.code === 'number') {
       if (payload.code === 0) return response;
-      showErrorToast(payload.msg || '操作失败');
-      return Promise.reject(new Error(payload.msg || 'Business Error'));
+      if (payload.code !== 1002000007) {
+        showErrorToast(payload.msg || '操作失败');
+      }
+      return Promise.reject(new BizApiError(payload.code, payload.msg || 'Business Error'));
     }
     return response;
   },
