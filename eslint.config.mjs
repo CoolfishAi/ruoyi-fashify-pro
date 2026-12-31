@@ -69,7 +69,12 @@ export default [
           paths: [
             {
               name: 'axios',
-              message: "Use http from '@/utils/request' instead of raw axios.",
+              message: "Use generated clients from '@/api' (or uploadMultipart/downloadBlob from '@/utils/request') instead of raw axios.",
+            },
+            {
+              name: '@/utils/request',
+              importNames: ['default', 'http', 'apiRequest'],
+              message: "Use Orval generated API clients from '@/api' with unwrapApi() instead of hand-written http/apiRequest calls.",
             },
           ],
         },

@@ -241,6 +241,31 @@ function checkRedisKeysAndHardDeletes() {
   }
 }
 
+function checkEnvExample() {
+  const envExamplePath = 'backend/.env.example';
+  if (!existsRel(envExamplePath)) {
+    fail('env', `Missing ${envExamplePath}`);
+    return;
+  }
+  const envExample = readText(envExamplePath);
+  const documented = new Set();
+  for (const match of envExample.matchAll(/^\s*#?\s*([A-Z][A-Z0-9_]*)\s*=/gm)) {
+    documented.add(match[1]);
+  }
+  const ignoredVars = new Set(['NODE_ENV']);
+  const backendSrcFiles = walkFiles('backend/src', (p) => p.endsWith('.ts'));
+  for (const file of backendSrcFiles) {
+    const content = stripJsComments(readText(file));
+    for (const match of content.matchAll(/\bprocess\.env\.([A-Z][A-Z0-9_]*)\b/g)) {
+      const varName = match[1];
+      if (ignoredVars.has(varName)) continue;
+      if (!documented.has(varName)) {
+        fail('env', `${file} reads process.env.${varName}, which is not documented in ${envExamplePath}`);
+      }
+    }
+  }
+}
+
 function checkDrizzleJournal() {
   const journalPath = 'backend/drizzle/meta/_journal.json';
   if (!existsRel(journalPath)) {
@@ -429,6 +454,7 @@ checkSchemaExports();
 checkModuleLoader();
 checkSeedSequencesAndMenus();
 checkRedisKeysAndHardDeletes();
+checkEnvExample();
 checkDrizzleJournal();
 checkDocsAndSkills();
 

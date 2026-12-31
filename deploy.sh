@@ -7,7 +7,17 @@ if [ -d .git ] && git remote get-url origin >/dev/null 2>&1; then
   git pull --ff-only
 fi
 
-docker compose -f docker-compose.prod.yml up -d --build --remove-orphans
+echo "Building production images..."
+docker compose -f docker-compose.prod.yml build
+
+echo "Ensuring PostgreSQL and Redis are healthy..."
+docker compose -f docker-compose.prod.yml up -d --wait postgres redis
+
+echo "Running database migrations before starting backend..."
+docker compose -f docker-compose.prod.yml run --rm --no-deps backend node dist/migrate.js
+
+echo "Starting backend and frontend services..."
+docker compose -f docker-compose.prod.yml up -d --remove-orphans backend frontend
 
 echo "Waiting for backend readiness..."
 for i in $(seq 1 30); do
@@ -20,9 +30,6 @@ for i in $(seq 1 30); do
   fi
   sleep 2
 done
-
-echo "Running database migrations..."
-docker exec ruoyi-backend node dist/migrate.js
 
 docker image prune -f
 echo "Deploy complete."
