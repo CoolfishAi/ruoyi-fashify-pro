@@ -46,10 +46,10 @@ Follow this sequence when adding a new business module under `backend/src/module
 
 ## 5. Build the frontend view
 
-1. Create `frontend/src/views/<domain>/<module>/index.vue` matching the `component` path in `SEED_MENUS`.
-2. Use `http.<method><T>` (single type argument) from `frontend/src/utils/request.ts`, and reuse the shared hooks and components listed in `frontend/AGENTS.md`.
-3. Gate create, edit, and delete buttons with `v-hasPermi` from `frontend/src/directives/permission.ts`. Do not hardcode the route in `frontend/src/layout/index.vue`.
-4. If backend OpenAPI schemas changed and generated clients are used, regenerate with `pnpm --dir frontend gen:api` while backend runs on `127.0.0.1:3000`.
+1. Start the backend on `127.0.0.1:3000`, regenerate typed OpenAPI clients with `pnpm --dir frontend gen:api`, and re-export the new tag module from `frontend/src/api/index.ts`.
+2. Create `frontend/src/views/<domain>/<module>/index.vue` matching the `component` path in `SEED_MENUS`.
+3. Call generated API functions from `@/api` via `unwrapApi(...)` (use `uploadMultipart` or `downloadBlob` from `frontend/src/utils/request.ts` only for binary/multipart endpoints), and reuse the shared hooks and components listed in `frontend/AGENTS.md`.
+4. Gate create, edit, and delete buttons with `v-hasPermi` from `frontend/src/directives/permission.ts`. Do not hardcode the route in `frontend/src/layout/index.vue`.
 
 ## 6. Verify end to end
 

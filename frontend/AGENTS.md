@@ -4,10 +4,10 @@ Read root `AGENTS.md` first. This file covers frontend invariants under `fronten
 
 ## HTTP client and API contract
 
-- Import `http`, `uploadMultipart`, `downloadBlob`, and `PageData` from `src/utils/request.ts`. Importing raw `axios` anywhere else in `src/` fails `pnpm lint`.
-- `http.get<T>`, `http.post<T>`, `http.put<T>`, and `http.delete<T>` take one generic type argument (`T`) and unwrap `ApiEnvelope<T>` when `code === 0`. Do not pass legacy 2-argument forms like `request.get<any, T>`.
-- `src/utils/request.ts` attaches `Authorization: Bearer <accessToken>` and `tenant-id`, refreshes expired tokens once via `POST /system/auth/refresh-token`, and on unrecoverable `401` resets all four stores (`auth`, `permission`, `tagsView`, `notify`), clears dynamic routes (`resetDynamicRoutes()`), and redirects to `/login`.
-- OpenAPI types and functions are generated under `src/api/generated` via `orval.config.ts` (`orvalMutator`) and re-exported with `unwrapApi` from `src/api/index.ts`. Never hand-edit generated files; regenerate with `pnpm --dir frontend gen:api` against running `http://127.0.0.1:3000/docs/json` when backend OpenAPI schemas change. Hand-written calls use `http.<method><T>`.
+- All JSON API calls in views, stores, hooks, and components use Orval generated functions re-exported from `src/api/index.ts` wrapped with `unwrapApi(...)`.
+- Import only `uploadMultipart`, `downloadBlob`, and `type PageData` from `src/utils/request.ts`. Importing raw `axios`, default `http`, or `apiRequest` outside `src/utils/request.ts` fails `pnpm lint`.
+- `src/utils/request.ts` attaches `Authorization: Bearer <accessToken>` and `tenant-id`, refreshes expired tokens once via `POST /system/auth/refresh-token` (guarded against post-logout refresh races), and on unrecoverable `401` resets all four stores (`auth`, `permission`, `tagsView`, `notify`), clears dynamic routes (`resetDynamicRoutes()`), and redirects to `/login`.
+- OpenAPI types and functions are generated under `src/api/generated` via `orval.config.ts` (`orvalMutator`). Never hand-edit generated files; regenerate with `pnpm --dir frontend gen:api` against running `http://127.0.0.1:3000/docs/json` whenever backend OpenAPI schemas change, and export new tag modules from `src/api/index.ts`.
 
 ## Routing, menus, and permissions
 

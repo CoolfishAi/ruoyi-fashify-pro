@@ -8,7 +8,6 @@ This repository contains two independent pnpm packages (`backend/` and `frontend
 2. Root `AGENTS.md`, `backend/AGENTS.md`, and `frontend/AGENTS.md`.
 3. Living architecture reference in `docs/architecture.md`.
 4. Quickstart in `README.md`.
-5. `docs/superpowers/specs/` contains archived historical design drafts. Never treat files under `docs/superpowers/specs/` as current contracts.
 
 ## Local environment and ports
 
@@ -30,7 +29,7 @@ Run from repository root unless noted.
 
 | Command | Purpose |
 | --- | --- |
-| `pnpm check:repo` | Verify schema exports, route registration, seed sequences/views, Redis keys, soft-delete, and AI docs |
+| `pnpm check:repo` | Verify schema exports, route registration, seed sequences/views, Redis keys, soft-delete, env docs, and AI docs |
 | `pnpm typecheck` | Run `tsc --noEmit` in `backend/` and `vue-tsc --noEmit` in `frontend/` |
 | `pnpm lint` | Run ESLint across `backend/src`, `backend/tests`, `frontend/src`, `frontend/tests`, and `scripts/` |
 | `pnpm db:migrate` | Apply versioned Drizzle SQL migrations in `backend/drizzle/` |
@@ -46,8 +45,9 @@ Run from repository root unless noted.
 2. **Versioned database migrations only.** Never use `pnpm --dir backend db:push` to deliver schema changes. Edit `schema.ts`, run `pnpm --dir backend db:generate`, review SQL under `backend/drizzle/`, and apply with `pnpm db:migrate`.
 3. **Single registries stay in sync.** Keep `backend/src/framework/database/schema.ts`, `backend/src/framework/module-loader.ts`, `backend/src/framework/database/seed.ts` (`seededTables` and `SEED_MENUS` views), and `backend/src/framework/security/constants.ts` (`redisKeys`) synchronized; `pnpm check:repo` enforces them.
 4. **Invalidate Redis caches on mutation.** Changing users, roles, menus, tenants, tenant packages, or dicts must clear the matching `ruoyi:*` keys listed in `docs/architecture.md`.
-5. **Typed envelope and serialization.** Backend routes declare `okSchema` or `pageSchema` responses and format timestamps with `toIso()`. Business errors throw `BizError`. Frontend calls use `http` from `frontend/src/utils/request.ts` (single type argument, unwraps `code === 0`).
+5. **Typed envelope and OpenAPI client.** Backend routes declare `okSchema` or `pageSchema` responses and format timestamps with `toIso()`. Business errors throw `BizError`. Frontend JSON calls use Orval generated functions re-exported from `frontend/src/api/index.ts` with `unwrapApi()` (use `uploadMultipart`/`downloadBlob` from `frontend/src/utils/request.ts` only for binary/multipart transfer).
 6. **Verify before reporting done.** Run `pnpm check:repo` and the scope-matched checks in `.agents/skills/verify-change/SKILL.md`.
+7. **Git commit convention.** Follow [gitmoji](https://gitmoji.dev/) with the format `<emoji> <type>(<功能或模块>)：<中文说明>` (for example, `✨ feat(系统管理)：新增租户套餐菜单校验`). Common mappings: `✨ feat` (new feature), `🐛 fix` (bug fix), `🔒️ fix` (security hardening), `♻️ refactor` (refactor), `📝 docs` (documentation), `🔧 chore` (config/build/deploy), `✅ test` (tests), `⚡️ perf` (performance).
 
 ## Scoped rules
 

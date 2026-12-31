@@ -29,11 +29,13 @@ Inspect the actual diff (`git diff` or PR diff) and report only concrete finding
 - Explicit-ID inserts in `backend/src/framework/database/seed.ts` appear in `seededTables` and stay idempotent; `SEED_MENUS` leaf components exist under `frontend/src/views/`.
 - Routes declare `FastifyPluginAsyncZod` with `okSchema` or `pageSchema` responses and format `Date` values with `toIso()`.
 - New password, token, or secret fields are covered in `SENSITIVE_KEYS` inside `backend/src/framework/audit/operate-log-hook.ts`.
-- File endpoints enforce `infra:file:create` on upload, `deleted = false` on download, safe `Content-Disposition` encoding for non-ASCII filenames, and `nosniff` + `CSP sandbox` headers.
+- File endpoints enforce `infra:file:create` on upload (self-avatar uses `/system/user/profile/avatar`), tenant-scoped HMAC signatures (`signFileContentUrl` only after verifying tenant ownership), `deleted = false` on download, `Cache-Control: private`, safe RFC 5987 `Content-Disposition` encoding for non-ASCII filenames, and `nosniff` + `CSP sandbox` headers.
+- Hidden configs (`visible = false`) stay masked in responses and operate logs, never overwrite secrets with blank strings, and require an explicit value when switching `visible` to `true`.
+- Platform admin mutations never allow disabling, deleting, or removing `super_admin` from the last active platform admin.
 
 ## 4. Frontend contract
 
-- Views, stores, hooks, and components call `http.<method><T>` (1 type argument) from `frontend/src/utils/request.ts`, never raw `axios` or legacy 2-generic calls.
+- Views, stores, hooks, and components call Orval generated functions from `frontend/src/api/index.ts` via `unwrapApi(...)`, never raw `axios` or hand-written `http`/`apiRequest` calls (except `uploadMultipart` and `downloadBlob`).
 - Action controls match backend permissions with `v-hasPermi` or `v-hasRole`, including shared dialogs like `FileSpaceDialog.vue`.
 - Unrecoverable `401` and logout/guard failure paths reset `auth`, `permission`, `tagsView`, and `notify` stores plus `resetDynamicRoutes()`.
 - No `/admin-api/..` path traversal or `/sse?token=` query strings.
