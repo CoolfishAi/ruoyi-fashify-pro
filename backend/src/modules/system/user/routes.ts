@@ -233,7 +233,7 @@ async function resolveVerifiedProfileAvatar(
       )
     )
     .limit(1);
-  if (!file || !file.mimeType.toLowerCase().startsWith('image/')) {
+  if (!file || !ALLOWED_AVATAR_MIMES.has(file.mimeType.toLowerCase())) {
     throw new BizError(403, '无权使用该文件作为头像', 403);
   }
   const canBrowseTenantFiles =
@@ -734,7 +734,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       if (postIds) await assertPostsInTenant(tenantId, postIds);
 
       await db.transaction(async (tx) => {
-        if (targetIsAdmin) {
+        if (tenantId === PLATFORM_TENANT_ID) {
           await assertPlatformAdminRetentionInTx(tx, tenantId, id, {
             nextRoleIds: roleIds,
             nextStatus: body.status,
@@ -798,7 +798,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       }
       const scopeSql = buildDataScopeSql(await resolveDataScope(authUser), sysUser.deptId, sysUser.id);
       const updated = await db.transaction(async (tx) => {
-        if (targetIsAdmin) {
+        if (tenantId === PLATFORM_TENANT_ID) {
           await assertPlatformAdminRetentionInTx(tx, tenantId, request.body.id, {
             nextStatus: request.body.status,
           });
@@ -885,7 +885,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
       await assertRolesInTenant(tenantId, roleIds, authUser);
 
       await db.transaction(async (tx) => {
-        if (targetIsAdmin) {
+        if (tenantId === PLATFORM_TENANT_ID) {
           await assertPlatformAdminRetentionInTx(tx, tenantId, userId, { nextRoleIds: roleIds });
         }
         await tx
@@ -927,7 +927,7 @@ export const userRoutes: FastifyPluginAsyncZod = async (app) => {
 
       const scopeSql = buildDataScopeSql(await resolveDataScope(request.authUser!), sysUser.deptId, sysUser.id);
       const deleted = await db.transaction(async (tx) => {
-        if (targetIsAdmin) {
+        if (tenantId === PLATFORM_TENANT_ID) {
           await assertPlatformAdminRetentionInTx(tx, tenantId, id, { deleting: true });
         }
         return tx

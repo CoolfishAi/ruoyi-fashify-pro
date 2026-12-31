@@ -29,12 +29,17 @@ export function showErrorToast(message: string) {
   ElMessage.error(message);
 }
 
+type RefreshResult =
+  | { status: 'ok'; token: string }
+  | { status: 'stale' }
+  | { status: 'failed' };
+
 let isRefreshing = false;
 let isRedirecting401 = false;
-let refreshWaiters: Array<(token: string | null) => void> = [];
+let refreshWaiters: Array<(result: RefreshResult) => void> = [];
 
-function resolveRefreshWaiters(token: string | null) {
-  for (const waiter of refreshWaiters) waiter(token);
+function resolveRefreshWaiters(result: RefreshResult) {
+  for (const waiter of refreshWaiters) waiter(result);
   refreshWaiters = [];
 }
 
@@ -75,9 +80,9 @@ async function handleUnauthorizedRedirect() {
   }
 }
 
-async function attemptTokenRefresh(): Promise<string | null> {
+async function attemptTokenRefresh(): Promise<RefreshResult> {
   const refreshToken = localStorage.getItem('refreshToken');
-  if (!refreshToken) return null;
+  if (!refreshToken) return { status: 'failed' };
 
   if (isRefreshing) {
     return new Promise((resolve) => refreshWaiters.push(resolve));
@@ -93,8 +98,8 @@ async function attemptTokenRefresh(): Promise<string | null> {
     const body = res.data;
     if (body.code === 0 && body.data?.accessToken) {
       if (localStorage.getItem('refreshToken') !== refreshToken) {
-        resolveRefreshWaiters(null);
-        return null;
+        resolveRefreshWaiters({ status: 'stale' });
+        return { status: 'stale' };
       }
       localStorage.setItem('accessToken', body.data.accessToken);
       localStorage.setItem('refreshToken', body.data.refreshToken);
@@ -105,14 +110,19 @@ async function attemptTokenRefresh(): Promise<string | null> {
       } catch {
         // store may not be initialized outside Pinia context
       }
-      resolveRefreshWaiters(body.data.accessToken);
-      return body.data.accessToken;
+      const okResult: RefreshResult = { status: 'ok', token: body.data.accessToken };
+      resolveRefreshWaiters(okResult);
+      return okResult;
     }
-    resolveRefreshWaiters(null);
-    return null;
+    const failResult: RefreshResult =
+      localStorage.getItem('refreshToken') !== refreshToken ? { status: 'stale' } : { status: 'failed' };
+    resolveRefreshWaiters(failResult);
+    return failResult;
   } catch {
-    resolveRefreshWaiters(null);
-    return null;
+    const failResult: RefreshResult =
+      localStorage.getItem('refreshToken') !== refreshToken ? { status: 'stale' } : { status: 'failed' };
+    resolveRefreshWaiters(failResult);
+    return failResult;
   } finally {
     isRefreshing = false;
   }
@@ -152,6 +162,14 @@ rawClient.interceptors.response.use(
     const originalConfig = error.config as (AxiosRequestConfig & { _retried?: boolean }) | undefined;
     const url = originalConfig?.url ?? '';
 
+    const rawHeaders = originalConfig?.headers as
+      | (Record<string, unknown> & { get?: (name: string) => unknown })
+      | undefined;
+    const authHeader = String(
+      rawHeaders?.get?.('Authorization') ?? rawHeaders?.Authorization ?? rawHeaders?.authorization ?? ''
+    );
+    const sentToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+
     if (
       status === 401 &&
       originalConfig &&
@@ -160,31 +178,32 @@ rawClient.interceptors.response.use(
       !url.includes('/system/auth/refresh-token')
     ) {
       originalConfig._retried = true;
-      const rawHeaders = originalConfig.headers as
-        | (Record<string, unknown> & { get?: (name: string) => unknown })
-        | undefined;
-      const authHeader = String(
-        rawHeaders?.get?.('Authorization') ?? rawHeaders?.Authorization ?? rawHeaders?.authorization ?? ''
-      );
-      const sentToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
       const latestToken = localStorage.getItem('accessToken') || '';
-      const newToken =
+      const refreshResult: RefreshResult =
         latestToken && sentToken && latestToken !== sentToken
-          ? latestToken
-          : await attemptTokenRefresh();
-      if (newToken) {
+          ? { status: 'ok', token: latestToken }
+          : !latestToken && sentToken
+            ? { status: 'stale' }
+            : await attemptTokenRefresh();
+      if (refreshResult.status === 'ok') {
         originalConfig.headers = {
           ...(originalConfig.headers ?? {}),
-          Authorization: `Bearer ${newToken}`,
+          Authorization: `Bearer ${refreshResult.token}`,
         };
         return rawClient.request(originalConfig);
       }
-      await handleUnauthorizedRedirect();
+      if (refreshResult.status === 'failed') {
+        await handleUnauthorizedRedirect();
+      }
       return Promise.reject(error);
     }
 
     if (status === 401) {
-      await handleUnauthorizedRedirect();
+      const currentToken = localStorage.getItem('accessToken') || '';
+      const sessionChangedOrCleared = Boolean(sentToken) && currentToken !== sentToken;
+      if (!sessionChangedOrCleared) {
+        await handleUnauthorizedRedirect();
+      }
     } else if (status === 403) {
       showErrorToast(error.response?.data?.msg || '无权限执行该操作');
     } else {

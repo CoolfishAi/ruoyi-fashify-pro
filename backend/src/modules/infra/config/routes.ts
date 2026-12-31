@@ -141,24 +141,29 @@ export const configRoutes: FastifyPluginAsyncZod = async (app) => {
     },
     async (request) => {
       const { id, value, ...rest } = request.body;
-      const [existing] = await db
-        .select({ id: infraConfig.id, visible: infraConfig.visible })
-        .from(infraConfig)
-        .where(notDeletedWhere(infraConfig, eq(infraConfig.id, id)))
-        .limit(1);
-      if (!existing) throw new BizError(404, '参数配置不存在', 404);
-      if (!existing.visible && rest.visible && value === undefined) {
-        throw new BizError(400, '将隐藏参数改为可见时必须重新填写参数值');
-      }
-      const updatePayload = {
-        ...rest,
-        ...(value !== undefined ? { value } : {}),
-        ...auditUpdateFields(),
-      };
-      await db
-        .update(infraConfig)
-        .set(updatePayload)
-        .where(notDeletedWhere(infraConfig, eq(infraConfig.id, id)));
+      await db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select({ id: infraConfig.id, visible: infraConfig.visible })
+          .from(infraConfig)
+          .where(notDeletedWhere(infraConfig, eq(infraConfig.id, id)))
+          .for('update')
+          .limit(1);
+        if (!existing) throw new BizError(404, '参数配置不存在', 404);
+        if (!existing.visible && rest.visible && value === undefined) {
+          throw new BizError(400, '将隐藏参数改为可见时必须重新填写参数值');
+        }
+        const updatePayload = {
+          ...rest,
+          ...(value !== undefined ? { value } : {}),
+          ...auditUpdateFields(),
+        };
+        const updated = await tx
+          .update(infraConfig)
+          .set(updatePayload)
+          .where(notDeletedWhere(infraConfig, eq(infraConfig.id, id)))
+          .returning({ id: infraConfig.id });
+        if (updated.length === 0) throw new BizError(404, '参数配置不存在', 404);
+      });
       return ok(true);
     }
   );
