@@ -164,10 +164,16 @@ async function seed() {
     .values({ id: 1, userId: 1, postId: 1, tenantId: 1 })
     .onConflictDoNothing();
 
-  // Clean legacy pre-P0 seed menu rows (id 3,4,5) superseded by IDs 11..13
-  await db
-    .delete(sysMenu)
+  // Clean legacy pre-P0 seed menu rows (id 3,4,5) and orphan role bindings superseded by IDs 11..13
+  const legacyMenus = await db
+    .select({ id: sysMenu.id })
+    .from(sysMenu)
     .where(and(inArray(sysMenu.id, [3, 4, 5]), eq(sysMenu.parentId, 1)));
+  if (legacyMenus.length > 0) {
+    const legacyIds = legacyMenus.map((m) => m.id);
+    await db.delete(sysRoleMenu).where(inArray(sysRoleMenu.menuId, legacyIds));
+    await db.delete(sysMenu).where(inArray(sysMenu.id, legacyIds));
+  }
 
   // Upsert seeded menu tree cleanly so old 5-row dev DBs upgrade to full menus
   for (const menu of SEED_MENUS) {

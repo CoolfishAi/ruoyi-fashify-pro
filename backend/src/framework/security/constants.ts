@@ -16,6 +16,7 @@ export const redisKeys = {
   sessionPattern: () => 'ruoyi:session:*',
   blacklist: (jti: string) => `ruoyi:blacklist:${jti}`,
   refresh: (jti: string) => `ruoyi:refresh:${jti}`,
+  refreshPattern: () => 'ruoyi:refresh:*',
   permCache: (tenantId: number, userId: number) => `ruoyi:perm:${tenantId}:${userId}`,
   permTenantPattern: (tenantId: number) => `ruoyi:perm:${tenantId}:*`,
   permAllPattern: () => 'ruoyi:perm:*',

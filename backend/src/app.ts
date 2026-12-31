@@ -92,7 +92,13 @@ export async function buildApp() {
     limits: { fileSize: 20 * 1024 * 1024, files: 5 },
   });
   const isProd = process.env.NODE_ENV === 'production';
-  const rateLimitMax = Number(process.env.RATE_LIMIT_MAX) || (isProd ? 200 : 2000);
+  const parsedRateLimit = Number(process.env.RATE_LIMIT_MAX);
+  const rateLimitMax =
+    Number.isInteger(parsedRateLimit) && parsedRateLimit >= 1
+      ? parsedRateLimit
+      : isProd
+        ? 200
+        : 2000;
   await app.register(rateLimit, {
     max: rateLimitMax,
     timeWindow: '1 minute',

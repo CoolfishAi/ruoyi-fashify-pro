@@ -70,6 +70,7 @@ export function validateCronExpression(expr: string): boolean {
 
 class JobScheduler {
   private readonly timers = new Map<number, Cron>();
+  private readonly reloadQueues = new Map<number, Promise<void>>();
   private redis: Redis | null = null;
   private subRedis: Redis | null = null;
 
@@ -80,12 +81,15 @@ class JobScheduler {
     if (!this.subRedis) {
       const sub = redis.duplicate();
       this.subRedis = sub;
+      sub.on('error', () => {
+        // prevent unhandled Redis error event from crashing process
+      });
       sub.subscribe(redisKeys.jobSyncChannel()).catch(() => {});
       sub.on('message', (_channel, raw) => {
         try {
           const parsed = JSON.parse(raw) as { jobId?: number };
           if (typeof parsed.jobId === 'number') {
-            void this.reloadJob(parsed.jobId);
+            this.enqueueReload(parsed.jobId).catch(() => {});
           }
         } catch {
           // ignore malformed sync message
@@ -102,6 +106,20 @@ class JobScheduler {
     }
   }
 
+  private enqueueReload(jobId: number): Promise<void> {
+    const prev = this.reloadQueues.get(jobId) ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(() => this.reloadJob(jobId))
+      .finally(() => {
+        if (this.reloadQueues.get(jobId) === next) {
+          this.reloadQueues.delete(jobId);
+        }
+      });
+    this.reloadQueues.set(jobId, next);
+    return next;
+  }
+
   async reloadJob(jobId: number) {
     const [job] = await db
       .select()
@@ -115,7 +133,7 @@ class JobScheduler {
   }
 
   async syncJob(jobId: number, redis?: Redis) {
-    await this.reloadJob(jobId);
+    await this.enqueueReload(jobId);
     const client = redis ?? this.redis;
     if (client && process.env.NODE_ENV !== 'test') {
       await client.publish(redisKeys.jobSyncChannel(), JSON.stringify({ jobId })).catch(() => {});

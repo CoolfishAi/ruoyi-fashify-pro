@@ -209,6 +209,31 @@ export async function revokeAllUserSessions(
     revoked++;
   }
 
+  // Also scan long-lived refresh tokens whose shorter access session key may already have expired
+  let cursor = '0';
+  do {
+    const [nextCursor, keys] = await redis.scan(cursor, 'MATCH', redisKeys.refreshPattern(), 'COUNT', 100);
+    cursor = nextCursor;
+    if (keys.length === 0) continue;
+    const values = await redis.mget(...keys);
+    for (let i = 0; i < keys.length; i++) {
+      const raw = values[i];
+      if (!raw) continue;
+      try {
+        const meta = JSON.parse(raw) as { userId: number; tenantId: number; accessJti: string };
+        if (meta.tenantId !== tenantId || meta.userId !== userId) continue;
+        if (options?.excludeJti && meta.accessJti === options.excludeJti) continue;
+        await redis.del(keys[i]);
+        if (meta.accessJti) {
+          await revokeAccessSession(redis, meta.accessJti, accessTtl);
+        }
+        revoked++;
+      } catch {
+        // ignore malformed entry
+      }
+    }
+  } while (cursor !== '0');
+
   await invalidateUserPermCache(redis, tenantId, userId);
   return revoked;
 }

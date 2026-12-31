@@ -111,10 +111,12 @@ async function attemptTokenRefresh(): Promise<string | null> {
 rawClient.interceptors.request.use((config) => {
   const token = localStorage.getItem('accessToken');
   const tenantId = localStorage.getItem('tenantId') || '1';
-  if (token) {
+  if (token && !config.headers.Authorization) {
     config.headers.Authorization = `Bearer ${token}`;
   }
-  config.headers['tenant-id'] = tenantId;
+  if (!config.headers['tenant-id']) {
+    config.headers['tenant-id'] = tenantId;
+  }
   return config;
 });
 
@@ -178,7 +180,14 @@ export async function apiRequest<T>(config: AxiosRequestConfig, options?: AxiosR
 
 // Orval mutator receives paths prefixed with /admin-api from OpenAPI; strip duplicate prefix safely
 export async function orvalMutator<T>(config: AxiosRequestConfig, options?: AxiosRequestConfig): Promise<T> {
-  const merged = { ...config, ...options };
+  const merged: AxiosRequestConfig = {
+    ...config,
+    ...options,
+    headers: {
+      ...(config.headers ?? {}),
+      ...(options?.headers ?? {}),
+    },
+  };
   if (merged.url && merged.url.startsWith('/admin-api/')) {
     merged.url = merged.url.slice('/admin-api'.length);
   }

@@ -215,7 +215,11 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
     });
     expect(refreshB.statusCode).toBe(401);
 
-    // Admin password reset must revoke session A immediately too
+    // Admin password reset must revoke session A AND orphaned refresh tokens whose session key expired
+    const sessBPayload = JSON.parse(Buffer.from((sessA.accessToken as string).split('.')[1], 'base64url').toString('utf8')) as { jti: string };
+    // Simulate session A's 2h session key expiring while its 7d refresh token still exists in Redis
+    await app.redis.del(redisKeys.session(sessBPayload.jti));
+
     const resetRes = await app.inject({
       method: 'PUT',
       url: '/admin-api/system/user/update-password',
@@ -230,6 +234,13 @@ describe('Security Hardening: Data Scopes, Session Revocation, Captcha, Lockout 
       headers: { Authorization: `Bearer ${sessA.accessToken}` },
     });
     expect(checkAAfterReset.statusCode).toBe(401);
+
+    const refreshAAfterReset = await app.inject({
+      method: 'POST',
+      url: '/admin-api/system/auth/refresh-token',
+      payload: { refreshToken: sessA.refreshToken },
+    });
+    expect(refreshAAfterReset.statusCode).toBe(401);
 
     // Login with reset password, then disable user -> immediate 401
     const sessC = (

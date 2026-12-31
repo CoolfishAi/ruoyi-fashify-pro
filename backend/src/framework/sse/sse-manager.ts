@@ -27,6 +27,9 @@ class SseManager {
     if (this.subRedis) return;
     const sub = redis.duplicate();
     this.subRedis = sub;
+    sub.on('error', () => {
+      // prevent unhandled Redis error event from crashing process
+    });
     sub.subscribe(redisKeys.notifyChannel()).catch(() => {});
     sub.on('message', (_channel, raw) => {
       try {
