@@ -127,7 +127,7 @@
       <el-main class="bg-slate-50 dark:bg-slate-950 p-4 sm:p-5 overflow-auto flex-1">
         <router-view v-slot="{ Component, route: currentRoute }">
           <keep-alive :include="tagsViewStore.cachedViews">
-            <component :is="Component" :key="`${currentRoute.fullPath}-${tagsViewStore.refreshCounter}`" />
+            <component :is="Component" :key="`${currentRoute.fullPath}-${tagsViewStore.getRefreshVersion(currentRoute.fullPath)}`" />
           </keep-alive>
         </router-view>
       </el-main>

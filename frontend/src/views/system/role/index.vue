@@ -265,6 +265,7 @@ async function handleSubmit() {
 async function openAssignMenu(row: RoleItem) {
   activeRoleId.value = row.id;
   activeRoleName.value = row.name;
+  menuCheckStrictly.value = true;
   const [flatMenus, detail] = await Promise.all([
     unwrapApi(getAdminApiSystemMenuSimpleList()),
     unwrapApi(getAdminApiSystemRoleGet({ id: row.id })),

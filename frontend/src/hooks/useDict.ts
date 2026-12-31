@@ -1,4 +1,4 @@
-import { computed, onMounted } from 'vue';
+import { computed, onMounted, watch } from 'vue';
 import { useDictStore, type DictItem } from '@/store/modules/dict';
 
 export function useDict(dictType: string) {
@@ -8,6 +8,15 @@ export function useDict(dictType: string) {
   onMounted(() => {
     void store.loadDict(dictType);
   });
+
+  watch(
+    () => store.version,
+    () => {
+      if (!store.dictMap[dictType]) {
+        void store.loadDict(dictType);
+      }
+    }
+  );
 
   function getItem(value: string | number | boolean | null | undefined) {
     if (value === null || value === undefined) return undefined;

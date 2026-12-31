@@ -230,6 +230,8 @@ export async function orvalMutator<T>(config: AxiosRequestConfig, options?: Axio
   };
   if (merged.url && merged.url.startsWith('/admin-api/')) {
     merged.url = merged.url.slice('/admin-api'.length);
+  } else if (merged.url === '/health') {
+    merged.baseURL = '';
   }
   const res = await rawClient.request<T>(merged);
   return res.data;
@@ -237,6 +239,21 @@ export async function orvalMutator<T>(config: AxiosRequestConfig, options?: Axio
 
 export async function downloadBlob(url: string, params: Record<string, unknown> | undefined, fallbackName: string) {
   const res = await rawClient.get<Blob>(url, { params, responseType: 'blob' });
+  const contentType = String(res.headers['content-type'] ?? '');
+  if (contentType.includes('application/json')) {
+    const text = await res.data.text();
+    try {
+      const parsed = JSON.parse(text) as ApiEnvelope<unknown>;
+      if (parsed && typeof parsed.code === 'number' && parsed.code !== 0) {
+        showErrorToast(parsed.msg || '导出失败');
+        throw new Error(parsed.msg || 'Export Error');
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message !== 'Unexpected end of JSON input') {
+        throw err;
+      }
+    }
+  }
   const disposition = String(res.headers['content-disposition'] ?? '');
   const match = /filename="?([^"]+)"?/i.exec(disposition);
   const filename = match?.[1] ?? fallbackName;

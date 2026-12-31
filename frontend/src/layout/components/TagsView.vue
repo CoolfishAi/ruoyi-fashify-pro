@@ -56,7 +56,7 @@ function closeTab(path: string) {
 
 function handleCommand(cmd: string) {
   if (cmd === 'refresh') {
-    tagsViewStore.triggerRefresh(String(route.name || ''));
+    tagsViewStore.triggerRefresh(route.fullPath, String(route.name || ''));
   } else if (cmd === 'others') {
     tagsViewStore.delOthers(route.path);
   } else if (cmd === 'all') {

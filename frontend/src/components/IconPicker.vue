@@ -36,7 +36,7 @@ const ICON_PRESETS = [
   'Collection', 'Suitcase', 'Bell', 'Connection', 'Cpu', 'Tools', 'Document',
   'FolderOpened', 'Timer', 'MagicStick', 'Monitor', 'Grid', 'List', 'Key',
   'Lock', 'DataLine', 'PieChart', 'Files', 'Picture', 'Upload', 'Download',
-  'Message', 'ChatDotRound', 'Search', 'Star', 'Promotion', 'Shield', 'Link',
+  'Message', 'ChatDotRound', 'Search', 'Star', 'Promotion', 'Medal', 'Link',
 ];
 
 defineProps<{

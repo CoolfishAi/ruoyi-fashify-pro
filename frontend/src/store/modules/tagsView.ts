@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { ref } from 'vue';
+import { nextTick, ref } from 'vue';
 import type { RouteLocationNormalizedLoaded } from 'vue-router';
 
 export interface VisitedTab {
@@ -23,7 +23,11 @@ const HOME_TAB: VisitedTab = {
 export const useTagsViewStore = defineStore('tagsView', () => {
   const visitedViews = ref<VisitedTab[]>([HOME_TAB]);
   const cachedViews = ref<string[]>(['Dashboard']);
-  const refreshCounter = ref(0);
+  const refreshVersions = ref<Record<string, number>>({});
+
+  function getRefreshVersion(fullPath: string): number {
+    return refreshVersions.value[fullPath] ?? 0;
+  }
 
   function addView(route: RouteLocationNormalizedLoaded) {
     if (!route.path || route.path === '/login' || route.meta?.hideTab) return;
@@ -55,6 +59,7 @@ export const useTagsViewStore = defineStore('tagsView', () => {
     const idx = visitedViews.value.findIndex((v) => v.path === path);
     if (idx === -1 || visitedViews.value[idx].affix) return undefined;
     const [removed] = visitedViews.value.splice(idx, 1);
+    delete refreshVersions.value[removed.fullPath];
     if (removed.name) {
       cachedViews.value = cachedViews.value.filter((n) => n !== removed.name);
     }
@@ -69,13 +74,22 @@ export const useTagsViewStore = defineStore('tagsView', () => {
   function delAll() {
     visitedViews.value = [HOME_TAB];
     cachedViews.value = ['Dashboard'];
+    refreshVersions.value = {};
   }
 
-  function triggerRefresh(name?: string) {
+  function triggerRefresh(fullPath: string, name?: string) {
+    const tab = visitedViews.value.find((v) => v.fullPath === fullPath);
     if (name) {
       cachedViews.value = cachedViews.value.filter((n) => n !== name);
     }
-    refreshCounter.value += 1;
+    refreshVersions.value[fullPath] = (refreshVersions.value[fullPath] ?? 0) + 1;
+    if (name && tab?.keepAlive !== false) {
+      void nextTick(() => {
+        if (!cachedViews.value.includes(name)) {
+          cachedViews.value.push(name);
+        }
+      });
+    }
   }
 
   function reset() {
@@ -85,7 +99,8 @@ export const useTagsViewStore = defineStore('tagsView', () => {
   return {
     visitedViews,
     cachedViews,
-    refreshCounter,
+    refreshVersions,
+    getRefreshVersion,
     addView,
     delView,
     delOthers,

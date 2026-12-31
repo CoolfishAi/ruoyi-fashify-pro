@@ -108,7 +108,7 @@
             <el-input-number v-model="tenantForm.accountCount" :min="1" :max="99999" class="w-full" />
           </el-form-item>
           <el-form-item label="过期时间" prop="expireTime">
-            <el-date-picker v-model="tenantForm.expireTime" type="date" value-format="YYYY-MM-DDTHH:mm:ss.000Z" class="w-full" />
+            <el-date-picker v-model="tenantForm.expireTime" type="date" value-format="YYYY-MM-DD[T]HH:mm:ss.000[Z]" class="w-full" />
           </el-form-item>
         </div>
         <el-form-item label="绑定域名">

@@ -383,7 +383,13 @@ async function downloadTemplate() {
 
 async function handleImportFile(opts: UploadRequestOptions) {
   const res = await uploadMultipart<{ created: number; skipped: number; errors: string[] }>('/system/user/import', opts.file);
-  ElMessage.success(`导入完成：新增 ${res.created} 条，跳过 ${res.skipped} 条`);
+  if (res.created === 0 && res.errors.length > 0) {
+    ElMessage.warning(`导入失败（跳过 ${res.skipped} 条）：${res.errors[0]}`);
+  } else if (res.skipped > 0 && res.errors.length > 0) {
+    ElMessage.warning(`导入完成：新增 ${res.created} 条，跳过 ${res.skipped} 条（${res.errors[0]}）`);
+  } else {
+    ElMessage.success(`导入完成：新增 ${res.created} 条，跳过 ${res.skipped} 条`);
+  }
   importOpen.value = false;
   await fetchList();
 }

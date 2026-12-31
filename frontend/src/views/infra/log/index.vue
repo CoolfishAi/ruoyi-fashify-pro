@@ -186,7 +186,15 @@ function formatJson(raw: string) {
 }
 
 function exportOperateLogs() {
-  void downloadBlob('/infra/log/export', { module: opTable.query.module || undefined, username: opTable.query.username || undefined }, 'operate-logs.xlsx');
+  void downloadBlob(
+    '/infra/log/export',
+    {
+      module: opTable.query.module || undefined,
+      username: opTable.query.username || undefined,
+      method: opTable.query.method || undefined,
+    },
+    'operate-logs.xlsx'
+  );
 }
 
 function exportLoginLogs() {

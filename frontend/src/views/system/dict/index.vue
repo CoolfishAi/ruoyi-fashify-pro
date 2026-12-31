@@ -172,6 +172,7 @@ interface DictDataRow {
   label: string;
   value: string;
   colorType: string;
+  cssClass: string;
   sort: number;
   status: number;
   remark: string;
@@ -274,7 +275,7 @@ const activeDictType = ref<DictTypeRow | null>(null);
 const dataList = ref<DictDataRow[]>([]);
 const dataFormRef = ref<FormInstance>();
 
-const initialDataForm = () => ({ id: 0, label: '', value: '', colorType: '', sort: 0, status: 0, remark: '' });
+const initialDataForm = () => ({ id: 0, label: '', value: '', colorType: '', cssClass: '', sort: 0, status: 0, remark: '' });
 const dataForm = reactive(initialDataForm());
 const dataRules: FormRules = {
   label: [{ required: true, message: '请输入标签', trigger: 'blur' }],
@@ -316,7 +317,16 @@ function openDataCreate() {
 
 function openDataEdit(row: DictDataRow) {
   resetDataForm();
-  Object.assign(dataForm, row);
+  Object.assign(dataForm, {
+    id: row.id,
+    label: row.label,
+    value: row.value,
+    colorType: row.colorType,
+    cssClass: row.cssClass,
+    sort: row.sort,
+    status: row.status,
+    remark: row.remark,
+  });
   dataDialogOpen.value = true;
 }
 

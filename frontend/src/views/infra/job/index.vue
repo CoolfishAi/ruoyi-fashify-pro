@@ -219,7 +219,11 @@ async function toggleStatus(row: JobRow, enabled: boolean) {
 
 async function triggerOnce(row: JobRow) {
   const res = await unwrapApi(postAdminApiInfraJobTrigger({ id: row.id }));
-  ElMessage.success(`执行完成 (${res.duration}ms): ${res.result}`);
+  if (res.status !== 0) {
+    ElMessage.error(`执行失败 (${res.duration}ms): ${res.result}`);
+  } else {
+    ElMessage.success(`执行完成 (${res.duration}ms): ${res.result}`);
+  }
 }
 
 async function handleDelete(id: number) {

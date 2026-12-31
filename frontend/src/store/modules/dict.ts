@@ -15,6 +15,7 @@ export interface DictItem {
 
 export const useDictStore = defineStore('dict', () => {
   const dictMap = ref<Record<string, DictItem[]>>({});
+  const version = ref(0);
   const inflight = new Map<string, Promise<DictItem[]>>();
 
   async function loadDict(dictType: string): Promise<DictItem[]> {
@@ -40,7 +41,8 @@ export const useDictStore = defineStore('dict', () => {
     } else {
       dictMap.value = {};
     }
+    version.value += 1;
   }
 
-  return { dictMap, loadDict, invalidate };
+  return { dictMap, version, loadDict, invalidate };
 });

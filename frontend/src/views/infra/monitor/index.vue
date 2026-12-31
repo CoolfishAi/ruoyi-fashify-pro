@@ -66,7 +66,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue';
 import {
   getAdminApiInfraMonitorHealth,
   getAdminApiInfraMonitorRedis,
@@ -148,16 +148,38 @@ async function refreshAll() {
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;
+
+function stopAutoRefresh() {
+  if (timer) {
+    clearInterval(timer);
+    timer = null;
+  }
+}
+
+function syncAutoRefresh(enabled: boolean) {
+  stopAutoRefresh();
+  if (enabled) {
+    timer = setInterval(() => void refreshAll(), 10_000);
+  }
+}
+
 watch(autoRefresh, (enabled) => {
-  if (timer) clearInterval(timer);
-  timer = enabled ? setInterval(() => void refreshAll(), 10_000) : null;
+  syncAutoRefresh(enabled);
 });
 
 onMounted(() => {
   void refreshAll();
 });
 
+onActivated(() => {
+  syncAutoRefresh(autoRefresh.value);
+});
+
+onDeactivated(() => {
+  stopAutoRefresh();
+});
+
 onBeforeUnmount(() => {
-  if (timer) clearInterval(timer);
+  stopAutoRefresh();
 });
 </script>
